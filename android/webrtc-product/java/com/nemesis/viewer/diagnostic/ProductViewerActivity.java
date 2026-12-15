@@ -1155,7 +1155,7 @@ public class ProductViewerActivity extends Activity implements TextureView.Surfa
         refreshPrimary();
         if (liveThumbnails) {
             thumbnailStartup.primaryReady();
-            scheduleReconcile(0);
+            main.post(this::reconcile);
         }
     }
 
