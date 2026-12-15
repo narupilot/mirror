@@ -60,16 +60,15 @@ class ParkedLANEnrollmentTests(unittest.TestCase):
     def _files(self):
         private = self.directory / "private"
         self.assertEqual({path.name for path in self.directory.iterdir()},
-                         {"private", flow.ENROLLMENT_EXPORT})
+                         {"private"})
         self.assertEqual({path.name for path in private.iterdir()},
                          {"lan.json", "cert.pem", "key.pem"})
         self.assertEqual(stat.S_IMODE(self.directory.stat().st_mode), 0o700)
         self.assertEqual(stat.S_IMODE(private.stat().st_mode), 0o700)
-        for path in [*private.iterdir(), self.directory / flow.ENROLLMENT_EXPORT]:
+        for path in private.iterdir():
             self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600, path.name)
         return (private / "lan.json").read_bytes(), (private / "cert.pem").read_bytes(), \
-            (private / "key.pem").read_bytes(), \
-            (self.directory / flow.ENROLLMENT_EXPORT).read_bytes()
+            (private / "key.pem").read_bytes()
 
     def _openssl(self, *args):
         result = subprocess.run(
@@ -92,7 +91,7 @@ class ParkedLANEnrollmentTests(unittest.TestCase):
             staged = source / "private"
             self.assertEqual({path.name for path in staged.iterdir()},
                              {"lan.json", "cert.pem", "key.pem"})
-            self.assertTrue((source / flow.ENROLLMENT_EXPORT).is_file())
+            self.assertEqual({path.name for path in source.iterdir()}, {"private"})
             self.assertEqual(stat.S_IMODE(source.stat().st_mode), 0o700)
             observed.append(True)
             return original_publish(source, destination)
@@ -106,26 +105,18 @@ class ParkedLANEnrollmentTests(unittest.TestCase):
         self.assertEqual(observed, [True])
         self.assertEqual(returned[0], str(self.directory))
         self.assertRegex(returned[1], r"^[0-9a-f]{64}$")
-        lan_bytes, cert_bytes, key_bytes, export_bytes = self._files()
+        lan_bytes, cert_bytes, key_bytes = self._files()
         self.assertNotIn(cert_bytes.decode("ascii"), repr(returned))
         lan = json.loads(lan_bytes)
-        export = json.loads(export_bytes)
         self.assertEqual(set(lan), {"bind", "scope", "interface", "certificate",
                                     "private_key", "browser_viewer"})
-        self.assertEqual(set(export), flow.ENROLLMENT_EXPORT_FIELDS)
         self.assertEqual(lan["bind"], f"{self.bind}:8769")
         self.assertEqual(lan["scope"], self.scope)
         self.assertEqual(lan["interface"], self.interface)
         self.assertEqual(lan["certificate"], "private/cert.pem")
         self.assertEqual(lan["private_key"], "private/key.pem")
         self.assertFalse(lan["browser_viewer"])
-        self.assertEqual(export["host"], self.bind)
-        self.assertEqual(export["port"], 8769)
-        self.assertEqual(export["endpoint"], f"https://{self.bind}:8769/v1/pair")
-        self.assertEqual(export["certificate_pem"].encode("ascii"), cert_bytes)
-
         self.assertNotIn("token", lan)
-        self.assertNotIn("credential", export)
 
         certificate_text = self._openssl(
             "x509", "-in", self.directory / "private/cert.pem", "-noout", "-text"
@@ -197,12 +188,7 @@ class ParkedLANEnrollmentTests(unittest.TestCase):
         self.assertEqual(len(addresses), 254)
         self.assertIn(self.bind, addresses)
         self.assertLessEqual(certificate.stat().st_size, flow.MAX_CERT_KEY_BYTES)
-        self.assertLessEqual((self.directory / flow.ENROLLMENT_EXPORT).stat().st_size,
-                             flow.MAX_CERT_KEY_BYTES + flow.MAX_CONFIG_BYTES)
-        # Keep the exported PEM and JSON within the API19 picker/parser limits
-        # rather than merely within the sender's larger private-file bound.
         self.assertLessEqual(certificate.stat().st_size, 16 * 1024)
-        self.assertLessEqual((self.directory / flow.ENROLLMENT_EXPORT).stat().st_size, 16 * 1024)
 
     def test_existing_enrollment_refuses_without_changing_any_bytes(self):
         self.create()
@@ -211,15 +197,15 @@ class ParkedLANEnrollmentTests(unittest.TestCase):
             self.create()
         self.assertEqual(self._snapshot(self.directory), before)
 
-    def test_tampered_viewer_export_is_rejected_on_read(self):
+    def test_unexpected_export_is_rejected_without_modification(self):
         self.create()
-        export_path = self.directory / flow.ENROLLMENT_EXPORT
-        export = json.loads(export_path.read_bytes())
-        export["endpoint"] = "https://198.51.100.7:8769/v1/offer"
-        export_path.write_bytes(flow._canonical(export))
-        with self.assertRaises(sender.InstallError):
+        extra = self.directory / "viewer-enrollment.json"
+        extra.write_bytes(b"unexpected")
+        before = self._snapshot(self.directory)
+        with self.assertRaisesRegex(sender.InstallError, "unexpected entry"):
             flow._read_enrollment(self.directory, expected_uid=self.uid,
                                   expected_gid=self.gid)
+        self.assertEqual(self._snapshot(self.directory), before)
 
 
 if __name__ == "__main__":

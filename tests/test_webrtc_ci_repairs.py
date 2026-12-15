@@ -4,6 +4,8 @@ import os
 from tempfile import TemporaryDirectory
 import subprocess
 import unittest
+from unittest.mock import patch
+import importlib.util
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -12,6 +14,30 @@ RELEASE_WORKFLOW = ROOT / ".github/workflows/webrtc-candidate.yml"
 
 
 class WebRtcCiRepairTests(unittest.TestCase):
+    def test_browser_fixture_uses_unified_pin_and_owner_revocation(self):
+        spec = importlib.util.spec_from_file_location("lan_browser_fixture", ROOT / "webrtc/lan_browser_fixture.py")
+        fixture = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(fixture)
+        with TemporaryDirectory() as directory:
+            stage = Path(directory)
+            responses = [
+                {"ok": True, "enabled": True},
+                {"ok": True, "pair_code": "0123", "pair_expires_seconds": 120},
+                {"ok": True, "devices": [{"id": "A" * 22}]},
+                {"ok": True, "devices": []},
+            ]
+            with patch.object(fixture, "mici_request", side_effect=responses) as exchange:
+                fixture.issue_local_pin(stage)
+                fixture.revoke_synthetic_viewer(stage)
+            self.assertEqual((stage / "pair_pin").read_text(), "0123")
+            self.assertEqual((stage / "pair_pin").stat().st_mode & 0o077, 0)
+            self.assertEqual([call.args[1] for call in exchange.call_args_list], [
+                {"schema": 2, "action": "set_enabled", "enabled": True},
+                {"schema": 2, "action": "issue_pairing"},
+                {"schema": 2, "action": "status"},
+                {"schema": 2, "action": "revoke_device", "device_id": "A" * 22},
+            ])
+
     def test_android_sdk_setup_precedes_all_sdk_consumers_and_is_pinned(self):
         workflow = JNI_WORKFLOW.read_text(encoding="utf-8")
         setup = "android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd"
@@ -115,12 +141,11 @@ class WebRtcCiRepairTests(unittest.TestCase):
             "LAN_BROWSER_PHASE reject incorrect one-time PIN",
             "LAN_BROWSER_PHASE pair with valid PIN and receive primary pixels",
             "LAN_BROWSER_PHASE authenticated UI offer accepted",
-            "LAN_BROWSER_PHASE deny road thumbnails for the default UI-only device",
-            "LAN_BROWSER_PHASE wait for owner-local road-scope compare-and-set",
-            "LAN_BROWSER_PHASE receive road thumbnails after explicit owner grant",
+            "LAN_BROWSER_PHASE receive authorized road thumbnails",
             "keep UI primary when previews are clicked",
             "LAN_BROWSER_PHASE blank stale feed",
             "LAN_BROWSER_PHASE recover fresh feed",
+            "LAN_BROWSER_PHASE revoke the paired viewer through owner-local MICI",
             "LAN_BROWSER_PHASE disconnect and clear viewer state",
         )
         positions = [browser.index(phase) for phase in test_phases]

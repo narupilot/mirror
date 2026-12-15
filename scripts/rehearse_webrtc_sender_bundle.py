@@ -404,7 +404,6 @@ def rehearse(bundle_root: Path, expected_bundle_sha256: str, version_code: int) 
                     except installer.InstallError as exc:
                         if not any(message in str(exc) for message in (
                                 "existing sender install differs",
-                                "viewer enrollment export does not match",
                                 "private LAN enrollment config has unexpected fields")):
                             raise
                     else:

@@ -934,7 +934,16 @@ func (s *Server) handleOffer(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	s.mu.Lock()
-	if s.closed || !s.mediaEnabled || len(s.peers)+s.pending >= MaxPeers {
+	if !s.mediaEnabled {
+		s.mu.Unlock()
+		if deviceID != "" {
+			http.Error(w, "media disabled by local owner", http.StatusLocked)
+		} else {
+			http.Error(w, "media unavailable", http.StatusServiceUnavailable)
+		}
+		return
+	}
+	if s.closed || len(s.peers)+s.pending >= MaxPeers {
 		s.mu.Unlock()
 		http.Error(w, "media unavailable", http.StatusServiceUnavailable)
 		return

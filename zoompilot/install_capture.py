@@ -51,7 +51,7 @@ SETTINGS_TILE = (
   "\n\n    try:  # COMMA_MIRROR_MICI_PANEL\n"
   "      if _CommaMirrorLayout is not None:\n"
   "        comma_mirror_panel = _CommaMirrorLayout()\n"
-  "        comma_mirror_btn = SettingsBigButton(\"comma mirror\", \"\", gui_app.texture(\"icons_mici/settings/software.png\", 64, 75))\n"
+  "        comma_mirror_btn = SettingsBigButton(\"Mirror\", \"\", gui_app.texture(\"icons_mici/settings/software.png\", 64, 75))\n"
   "        comma_mirror_btn.set_click_callback(lambda: gui_app.push_widget(comma_mirror_panel))\n"
   "        self._scroller.add_widget(comma_mirror_btn)\n"
   "    except Exception:\n"

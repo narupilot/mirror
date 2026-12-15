@@ -92,16 +92,13 @@ func (g *LANOfferGate) authenticate(value string) (string, bool) {
 }
 
 type pairRequest struct {
-	Schema     int    `json:"schema"`
-	PIN        string `json:"pin"`
-	ClientType string `json:"client_type"`
+	PIN string `json:"pin"`
 }
 
 type pairResponse struct {
 	Schema     int    `json:"schema"`
 	DeviceID   string `json:"device_id"`
 	Credential string `json:"credential"`
-	ClientType string `json:"client_type"`
 }
 
 func (g *LANOfferGate) handlePair(w http.ResponseWriter, r *http.Request) {
@@ -137,10 +134,16 @@ func (g *LANOfferGate) handlePair(w http.ResponseWriter, r *http.Request) {
 	}
 	var request pairRequest
 	decoder := json.NewDecoder(bytes.NewReader(data))
-	decoder.DisallowUnknownFields()
-	if decoder.Decode(&request) != nil || decoder.Decode(new(any)) != io.EOF || request.Schema != 1 ||
-		!validPIN(request.PIN) || !validPairingTarget(request.ClientType) {
-		http.Error(w, "pairing rejected", http.StatusUnauthorized)
+	start, startErr := decoder.Token()
+	key, keyErr := decoder.Token()
+	if startErr != nil || start != json.Delim('{') || keyErr != nil || key != "pin" ||
+		decoder.Decode(&request.PIN) != nil {
+		http.Error(w, "invalid pair request", http.StatusBadRequest)
+		return
+	}
+	end, endErr := decoder.Token()
+	if endErr != nil || end != json.Delim('}') || decoder.Decode(new(any)) != io.EOF {
+		http.Error(w, "invalid pair request", http.StatusBadRequest)
 		return
 	}
 	peer, err := netip.ParseAddrPort(r.RemoteAddr)
@@ -148,15 +151,22 @@ func (g *LANOfferGate) handlePair(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "pairing rejected", http.StatusForbidden)
 		return
 	}
-	device, credential, err := g.pairing.Pair(request.PIN, peer.Addr(), g.devices, request.ClientType)
+	device, credential, err := g.pairing.Pair(request.PIN, peer.Addr(), g.devices)
 	if err != nil {
-		http.Error(w, "pairing rejected", http.StatusUnauthorized)
+		switch {
+		case errors.Is(err, ErrPairingUnavailable):
+			http.Error(w, "pairing unavailable", http.StatusForbidden)
+		case errors.Is(err, ErrPairingRejected):
+			http.Error(w, "pairing rejected", http.StatusUnauthorized)
+		default:
+			http.Error(w, "pairing service failed", http.StatusServiceUnavailable)
+		}
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusOK)
-	_ = json.NewEncoder(w).Encode(pairResponse{Schema: 1, DeviceID: device.ID, Credential: credential, ClientType: device.ClientType})
+	_ = json.NewEncoder(w).Encode(pairResponse{Schema: 1, DeviceID: device.ID, Credential: credential})
 }
 
 func (g *LANOfferGate) isRevoked() bool {

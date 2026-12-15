@@ -49,19 +49,17 @@ func (c *testMICICtl) Status() miciStatus {
 	}
 	return s
 }
-func (c *testMICICtl) IssuePairing(target string) (string, int, error) {
+func (c *testMICICtl) IssuePairing() (string, int, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.issued++
 	c.pairing = true
-	c.status.PairingTarget = target
-	return "01234567", 120, nil
+	return "0123", 120, nil
 }
 func (c *testMICICtl) RevokePairing() {
 	c.mu.Lock()
 	c.revokedPairing++
 	c.pairing = false
-	c.status.PairingTarget = ""
 	c.mu.Unlock()
 }
 func (c *testMICICtl) RevokeDevice(id string) error {
@@ -199,8 +197,8 @@ func TestMICIPairingAndDeviceRevocationRequireExactLocalActions(t *testing.T) {
 	server, controller := startMICITestServer(t)
 	done := make(chan struct{})
 	go func() { _ = server.Serve(done) }()
-	pair := miciExchange(t, server.path, `{"schema":2,"action":"issue_pairing","target":"gen5w"}`)
-	if !pair.OK || pair.PairCode != "01234567" || pair.PairExpiresSeconds != 120 || !pair.PairingActive || pair.PairingTarget != "gen5w" {
+	pair := miciExchange(t, server.path, `{"schema":2,"action":"issue_pairing"}`)
+	if !pair.OK || pair.PairCode != "0123" || pair.PairExpiresSeconds != 120 || !pair.PairingActive {
 		t.Fatalf("one-time code was not returned to local owner: %+v", pair)
 	}
 	revoked := miciExchange(t, server.path, `{"schema":2,"action":"revoke_pairing"}`)
@@ -216,9 +214,8 @@ func TestMICIPairingAndDeviceRevocationRequireExactLocalActions(t *testing.T) {
 	_ = server.Close()
 }
 
-func TestMICIRequiresExplicitPairingTarget(t *testing.T) {
+func TestMICIPairingRejectsClientTarget(t *testing.T) {
 	for _, raw := range []string{
-		`{"schema":2,"action":"issue_pairing"}`,
 		`{"schema":2,"action":"issue_pairing","target":"unknown"}`,
 		`{"schema":2,"action":"status","target":"gen5w"}`,
 		`{"schema":2,"action":"revoke_pairing","target":"browser"}`,
@@ -227,9 +224,8 @@ func TestMICIRequiresExplicitPairingTarget(t *testing.T) {
 			t.Errorf("accepted ambiguous or invalid target request %s", raw)
 		}
 	}
-	request, err := readMICIRequest(strings.NewReader(`{"schema":2,"action":"issue_pairing","target":"gen5w"}` + "\n"))
-	if err != nil || request.Target != webrtcmirror.PairingGen5W {
-		t.Fatalf("valid Gen5W target rejected: %+v %v", request, err)
+	if _, err := readMICIRequest(strings.NewReader(`{"schema":2,"action":"issue_pairing"}` + "\n")); err != nil {
+		t.Fatalf("valid untargeted pairing rejected: %v", err)
 	}
 }
 
@@ -511,11 +507,11 @@ func TestMICIDeviceLabelCAScopeProtocolAndTighteningTargetsOnlyRoadSessions(t *t
 	if err != nil {
 		t.Fatal(err)
 	}
-	device, _, err := registry.Pair(webrtcmirror.PairingBrowser)
+	device, _, err := registry.Pair()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := registry.CompareAndSetScope(device.ID, "ui", 0, "road"); err != nil {
+	if err := registry.CompareAndSetScope(device.ID, "road", 0, "road"); err != nil {
 		t.Fatal(err)
 	}
 	gate := &testMediaGate{}

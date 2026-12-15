@@ -37,16 +37,14 @@ private subnet (at most 254 addresses). The same enrolled key and certificate
 therefore remain the TLS identity if DHCP assigns another host address inside
 that exact subnet. The
 listener still binds to one address on the exact enrolled interface and
-subnet. The owner-local MICI panel issues
-short-lived one-time 8-digit PINs; the LAN pairing endpoint exchanges a valid
-PIN for an independent random 256-bit viewer credential. The sender stores
-only a hash for each enrolled viewer. The server configuration and key remain
-in owner-only files; the public-address/certificate export is
-`viewer-enrollment.json` in the private enrollment directory with mode 0600.
-The private key, PIN, and viewer credentials are never included in that export.
-The plan output contains only the enrollment digest,
-selected non-secret network values, and export path. No credential or key is
-printed or logged.
+subnet. The owner-local MICI panel issues a random four-digit one-time PIN.
+It expires after 120 seconds and permits at most five attempts per PIN,
+including leading zeroes. The same PIN entry is used for Gen5W and browser
+pairing. A successful `/v1/pair` exchange returns an independent random
+256-bit viewer credential; the sender stores only its hash. Server
+configuration and key remain in owner-only files. The plan contains the
+enrollment digest and selected non-secret network values. No credential or key
+is printed or logged.
 
 First setup is generated once at `/data/5w-comma-mirror-webrtc-enrollment`.
 The directory must not already exist. Existing enrollment is read and checked
@@ -109,14 +107,20 @@ sudo ./install.sh parked-run '<bundle-manifest SHA-256>' \
   --approve-plan-sha256 '<exact combined plan SHA-256>'
 ```
 
-Import the protected `viewer-enrollment.json` using the viewer's local file
-picker, review the private address and certificate, then enter the current
-PIN displayed by MICI and tap **Pair and connect**. Android stores the returned
-credential wrapped by its Android Keystore; the browser viewer keeps its
-credential in memory for the current page session. Discovery does not enroll
-trust or credentials. Transfer the export only through a protected local
-method and do not paste its contents into a terminal, issue, log, or release
-artifact. The first run leaves this local
+On Gen5W, choose the sender discovered on the intended private Wi-Fi route,
+then enter the current PIN shown in MICI and confirm pairing. Discovery is only
+an address hint. The viewer verifies the TLS leaf and its hostname before
+sending the PIN and pins that identity for subsequent connections. First-use
+trust is vulnerable to an active man-in-the-middle on the local network; use
+a trusted network and verify the intended sender with the owner. A changed
+certificate requires explicit re-pairing. Android protects the returned
+credential with its Keystore. Browser users must first establish normal browser
+TLS trust for the sender; the browser keeps its credential in page memory.
+Manage each viewer's access and revoke it in MICI. UI and road viewing are
+the default; cabin access requires separate owner consent and is never implied
+by pairing.
+
+The first run leaves this local
 owner-only enrollment directory in place for exact retries and recovery.
 
 This combined action accepts a clean first WebRTC install or the exact

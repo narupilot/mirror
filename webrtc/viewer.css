@@ -26,7 +26,6 @@ button:focus-visible { outline: 2px solid #83c8aa; outline-offset: 2px; }
 .lan-controls { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 8px 12px; background: #181d24; }
 .lan-controls input[type="password"] { color: inherit; background: #090b0e; border: 1px solid #536175; border-radius: 4px; padding: 8px; min-height: 40px; }
 .lan-viewer .tiles { grid-template-rows: repeat(2, minmax(0, 1fr)); }
-.lan-viewer .tiles.driver-preview { grid-template-rows: repeat(3, minmax(0, 1fr)); }
 .lan-viewer .feed .empty { position: absolute; inset: 0; display: grid; place-items: center; padding: 8px; background: #090b0e; text-align: center; font-size: 13px; }
 .lan-viewer .feed.live .empty { display: none; }
 .lan-viewer .stage { display: block; }

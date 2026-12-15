@@ -11,12 +11,11 @@
 <main class="shell">
 <header class="topbar"><strong>Comma Mirror</strong><span id="status" role="status">Enter the sender's pairing PIN</span></header>
   <section class="lan-controls" aria-label="Connection">
-    <label for="access-code">One-time PIN (XXXX-XXXX)</label>
-    <input id="access-code" type="password" inputmode="numeric" maxlength="9" autocomplete="one-time-code" spellcheck="false">
+    <label for="access-code">One-time PIN (4 digits)</label>
+    <input id="access-code" type="password" inputmode="numeric" maxlength="4" autocomplete="one-time-code" spellcheck="false">
     <button type="button" id="connect">Pair and connect</button>
     <button type="button" id="disconnect" disabled>Disconnect</button>
     <label><input id="previews" type="checkbox"> Live previews</label>
-    <label><input id="driver-preview" type="checkbox" disabled> Driver preview</label>
   </section>
   <div class="layout">
     <nav class="rail" aria-label="Display"><button type="button" id="fullscreen" aria-pressed="false">⛶<span>Focus</span></button></nav>

@@ -24,7 +24,7 @@ func testLANDevices(t *testing.T) (*DeviceRegistry, *PairingManager, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, credential, err := registry.Pair(PairingBrowser)
+	_, credential, err := registry.Pair()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -110,7 +110,7 @@ func TestLANOfferGateBoundaries(t *testing.T) {
 
 func TestLANGateShutdownDrainsAuthorizedSignalingAndRejectsNewPairing(t *testing.T) {
 	registry := newTestDeviceRegistry(t)
-	device, credential, err := registry.Pair(PairingBrowser)
+	device, credential, err := registry.Pair()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -172,7 +172,7 @@ func TestLANGateShutdownDrainsAuthorizedSignalingAndRejectsNewPairing(t *testing
 func TestLANPairingThenPerDeviceOfferAndRevocation(t *testing.T) {
 	registry := newTestDeviceRegistry(t)
 	pairing := NewPairingManager()
-	code, _, err := pairing.Issue(PairingBrowser)
+	code, _, err := pairing.Issue()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -203,21 +203,40 @@ func TestLANPairingThenPerDeviceOfferAndRevocation(t *testing.T) {
 		gate.ServeHTTP(w, r)
 		return w
 	}
-	wrong := request("/v1/pair", http.MethodPost, `{"schema":1,"pin":"00000000","client_type":"browser"}`)
+	wrongPIN := "0000"
+	if code == wrongPIN {
+		wrongPIN = "9999"
+	}
+	wrong := request("/v1/pair", http.MethodPost, `{"pin":"`+wrongPIN+`"}`)
 	if wrong.Code != http.StatusUnauthorized {
 		t.Fatalf("wrong PIN status %d", wrong.Code)
 	}
-	wrongTarget := request("/v1/pair", http.MethodPost, `{"schema":1,"pin":"`+code+`","client_type":"gen5w"}`)
-	if wrongTarget.Code != http.StatusUnauthorized || !pairing.Active() || pairing.ActiveTarget() != PairingBrowser {
-		t.Fatalf("wrong client type did not remain denied with PIN purpose unchanged: status=%d target=%q", wrongTarget.Code, pairing.ActiveTarget())
+	for _, body := range []string{
+		`{"pin":"` + code + `","client_type":"gen5w"}`,
+		`{"pin":"` + code + `","pin":"` + code + `"}`,
+	} {
+		rejected := request("/v1/pair", http.MethodPost, body)
+		if rejected.Code != http.StatusBadRequest || !pairing.Active() {
+			t.Fatal("invalid pairing schema accepted")
+		}
 	}
-	paired := request("/v1/pair", http.MethodPost, `{"schema":1,"pin":"`+code+`","client_type":"browser"}`)
+	paired := request("/v1/pair", http.MethodPost, `{"pin":"`+code+`"}`)
 	if paired.Code != http.StatusOK || paired.Header().Get("Cache-Control") != "no-store" {
 		t.Fatalf("pair response %d: %s", paired.Code, paired.Body.String())
 	}
 	var result pairResponse
-	if err := json.Unmarshal(paired.Body.Bytes(), &result); err != nil || !validDeviceID(result.DeviceID) || !validBearer(result.Credential) || result.ClientType != PairingBrowser {
+	if err := json.Unmarshal(paired.Body.Bytes(), &result); err != nil || !validDeviceID(result.DeviceID) || !validBearer(result.Credential) {
 		t.Fatalf("invalid pairing result: %#v %v", result, err)
+	}
+	if !registry.AllowsFeeds(result.DeviceID, []string{"ui", "wide", "narrow"}) ||
+		registry.AllowsFeeds(result.DeviceID, []string{"driver"}) {
+		t.Fatal("new pairing must allow road but not driver")
+	}
+	if again := request("/v1/pair", http.MethodPost, `{"pin":"`+code+`"}`); again.Code != http.StatusForbidden {
+		t.Fatalf("consumed PIN returned %d", again.Code)
+	}
+	if err := registry.CompareAndSetScope(result.DeviceID, "road", 0, "ui"); err != nil {
+		t.Fatal(err)
 	}
 	offer := `{"offer":{"type":"offer","sdp":"fixture"},"feeds":[{"id":"ui","profile":"primary"}]}`
 	r := httptest.NewRequest(http.MethodPost, "https://"+bind.String()+"/v1/offer", strings.NewReader(offer))
@@ -258,7 +277,7 @@ func TestLANPairingThenPerDeviceOfferAndRevocation(t *testing.T) {
 	if w.Code != http.StatusNoContent || offerHits != 2 {
 		t.Fatalf("UI offer was not preserved after road denial: status=%d hits=%d", w.Code, offerHits)
 	}
-	if err := registry.CompareAndSetScope(result.DeviceID, "ui", 0, "road"); err != nil {
+	if err := registry.CompareAndSetScope(result.DeviceID, "ui", 1, "road"); err != nil {
 		t.Fatal(err)
 	}
 	r = httptest.NewRequest(http.MethodPost, "https://"+bind.String()+"/v1/offer", strings.NewReader(wideOffer))
@@ -283,6 +302,34 @@ func TestLANPairingThenPerDeviceOfferAndRevocation(t *testing.T) {
 	gate.ServeHTTP(w, r)
 	if w.Code != http.StatusBadRequest {
 		t.Fatalf("client-supplied scope was not rejected: %d", w.Code)
+	}
+	// A locally disabled sender is distinguishable only after valid device
+	// authentication. An invalid credential must not learn its state.
+	server := NewServer(NewBroker())
+	defer server.Close()
+	server.SetDeviceRegistry(registry)
+	server.SetMediaEnabled(false)
+	lockedGate, err := NewLANOfferGate(bind, scope, registry, pairing, http.HandlerFunc(server.handleOffer), func() {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		token  string
+		status int
+	}{
+		{result.Credential, http.StatusLocked}, {"invalid", http.StatusUnauthorized},
+	} {
+		r := httptest.NewRequest(http.MethodPost, "https://"+bind.String()+"/v1/offer", strings.NewReader(offer))
+		r.RemoteAddr = "192.168.200.5:43000"
+		r.Header.Set("Origin", "https://"+bind.String())
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("Authorization", "Bearer "+tc.token)
+		r.TLS = &tls.ConnectionState{Version: tls.VersionTLS12, HandshakeComplete: true}
+		w := httptest.NewRecorder()
+		lockedGate.ServeHTTP(w, r)
+		if w.Code != tc.status {
+			t.Fatalf("disabled offer: got %d want %d", w.Code, tc.status)
+		}
 	}
 	if _, err := registry.Revoke(result.DeviceID); err != nil {
 		t.Fatal(err)
@@ -428,7 +475,7 @@ func TestLANDriverRequiresEnrollmentScopeAndCurrentLocalGrant(t *testing.T) {
 		t.Fatal(err)
 	}
 	post(offer, credential, http.StatusForbidden)
-	if err := registry.CompareAndSetScope(deviceID, "ui", 0, "driver"); err != nil {
+	if err := registry.CompareAndSetScope(deviceID, "road", 0, "driver"); err != nil {
 		t.Fatal(err)
 	}
 	post(offer, "invalid", http.StatusUnauthorized)

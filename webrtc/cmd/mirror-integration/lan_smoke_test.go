@@ -82,7 +82,7 @@ func TestLANCommandSmoke(t *testing.T) {
 	if !enabled.OK || !enabled.Enabled {
 		t.Fatal("synthetic fixture could not enable the isolated media gate")
 	}
-	issued := miciExchange(t, miciPath, `{"schema":2,"action":"issue_pairing","target":"browser"}`)
+	issued := miciExchange(t, miciPath, `{"schema":2,"action":"issue_pairing"}`)
 	if !issued.OK || !validSmokePIN(issued.PairCode) || issued.PairExpiresSeconds <= 0 {
 		t.Fatal("Mici did not issue a bounded synthetic pairing PIN")
 	}
@@ -90,7 +90,7 @@ func TestLANCommandSmoke(t *testing.T) {
 	if wrongPIN == issued.PairCode {
 		wrongPIN = "1" + issued.PairCode[1:]
 	}
-	wrongBody, _ := json.Marshal(map[string]any{"schema": 1, "pin": wrongPIN, "client_type": "browser"})
+	wrongBody, _ := json.Marshal(map[string]any{"pin": wrongPIN})
 	response, err := post("/v1/pair", wrongBody, "")
 	if err != nil {
 		t.Fatal(err)
@@ -99,7 +99,7 @@ func TestLANCommandSmoke(t *testing.T) {
 	if response.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("wrong PIN returned %s", response.Status)
 	}
-	validBody, _ := json.Marshal(map[string]any{"schema": 1, "pin": issued.PairCode, "client_type": "browser"})
+	validBody, _ := json.Marshal(map[string]any{"pin": issued.PairCode})
 	response, err = post("/v1/pair", validBody, "")
 	if err != nil {
 		t.Fatal(err)
@@ -109,17 +109,16 @@ func TestLANCommandSmoke(t *testing.T) {
 		t.Fatalf("valid PIN returned %s", response.Status)
 	}
 	var paired struct {
-		Schema     int    `json:"schema"`
-		ID         string `json:"device_id"`
-		Token      string `json:"credential"`
-		ClientType string `json:"client_type"`
+		Schema int    `json:"schema"`
+		ID     string `json:"device_id"`
+		Token  string `json:"credential"`
 	}
 	if err := json.NewDecoder(response.Body).Decode(&paired); err != nil {
 		response.Body.Close()
 		t.Fatal(err)
 	}
 	response.Body.Close()
-	if paired.Schema != 1 || paired.ID == "" || !validSmokeBearer(paired.Token) || paired.ClientType != "browser" {
+	if paired.Schema != 1 || paired.ID == "" || !validSmokeBearer(paired.Token) {
 		t.Fatal("pair endpoint returned an invalid device credential")
 	}
 	if os.Getenv("COMMA_LAN_DISCOVERY_SMOKE") == "1" {
@@ -203,7 +202,7 @@ func TestLANCommandSmoke(t *testing.T) {
 }
 
 func validSmokePIN(value string) bool {
-	if len(value) != 8 {
+	if len(value) != 4 {
 		return false
 	}
 	for _, r := range value {

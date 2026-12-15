@@ -37,7 +37,7 @@ class Element {
   cancelVideoFrameCallback() { this.nextFrame = null; }
 }
 
-const ids = ['status', 'access-code', 'connect', 'disconnect', 'previews', 'driver-preview', 'stage', 'tiles', 'fullscreen'];
+const ids = ['status', 'access-code', 'connect', 'disconnect', 'previews', 'stage', 'tiles', 'fullscreen'];
 const elements = Object.fromEntries(ids.map(id => [id, new Element()]));
 const peers = [];
 let answerFeedOverride = null;
@@ -80,7 +80,10 @@ class Peer {
 }
 
 let roadAllowed = true;
-let driverAllowed = false;
+let credentialActive = true;
+let mediaEnabled = true;
+let holdPair = false;
+let pendingPair;
 const offers = [];
 const pairings = [];
 const timers = new Map();
@@ -107,11 +110,11 @@ const context = createContext({
       assert.equal(options.headers['Content-Type'], 'application/json');
       assert.equal(options.headers.Authorization, undefined);
       const request = JSON.parse(options.body);
-      assert.deepEqual(Object.keys(request).sort(), ['client_type', 'pin', 'schema']);
-      assert.equal(request.client_type, 'browser');
+      assert.deepEqual(Object.keys(request), ['pin']);
       pairings.push(request.pin);
-      if (request.pin !== '48279163') return {ok: false, status: 401};
-      return new Response(JSON.stringify({schema: 1, device_id: 'A'.repeat(22), credential: token('a'), client_type: 'browser'}),
+      if (holdPair) return new Promise(resolve => { pendingPair = {resolve, signal: options.signal}; });
+      if (request.pin !== '0123') return {ok: false, status: 401};
+      return new Response(JSON.stringify({schema: 1, device_id: 'A'.repeat(22), credential: token('a')}),
         {headers: {'Content-Type': 'application/json'}});
     }
     assert.equal(url, '/v1/offer');
@@ -119,11 +122,12 @@ const context = createContext({
     assert.equal(body.feeds.length, 1);
     assert.equal(options.headers['Content-Type'], 'application/json');
     offers.push(body.feeds[0]);
-    if (options.headers.Authorization !== 'Bearer ' + token('a')) {
+    if (!credentialActive || options.headers.Authorization !== 'Bearer ' + token('a')) {
       return {ok: false, status: 401};
     }
+    if (!mediaEnabled) return {ok: false, status: 423};
     const requestedFeed = body.feeds[0].id;
-    if ((!roadAllowed && requestedFeed !== "ui") || (requestedFeed === "driver" && !driverAllowed)) return {ok: false, status: 403};
+    if (!roadAllowed && requestedFeed !== "ui") return {ok: false, status: 403};
     const answerFeed = answerFeedOverride || requestedFeed;
     const answerMID = answerMIDOverride || '0';
     const answerDirection = answerDirectionOverride || 'sendonly';
@@ -148,16 +152,16 @@ const tick = ms => {
 };
 
 assert.equal(peers.length, 0);
-enter('4827-9162');
+enter('0122');
 assert.equal(offers.length, 0);
 await settle();
 assert.match(elements.status.textContent, /PIN expired, already used, or rejected/);
 assert.equal(peers.length, 0);
 assert.equal(elements['access-code'].value, '');
 assert.equal(timers.size, 0);
-enter('4827-9163');
+enter('0123');
 await settle();
-assert.deepEqual(pairings.slice(0, 2), ['48279162', '48279163']);
+assert.deepEqual(pairings.slice(0, 2), ['0122', '0123']);
 assert.deepEqual(offers.at(-1), {id: 'ui', profile: 'primary'});
 const uiPeer = peers.at(-1);
 assert.equal(uiPeer.answer.type, 'answer');
@@ -225,7 +229,7 @@ assert.equal(elements['access-code'].value, '');
 // requested feed. A different MSID is rejected before remote-description use.
 elements.previews.checked = false;
 answerFeedOverride = 'narrow';
-enter('4827-9163');
+enter('0123');
 await settle();
 const crossFeedPeer = peers.at(-1);
 assert.equal(crossFeedPeer.answer, undefined);
@@ -236,7 +240,7 @@ assert.equal(video('ui').srcObject, null);
 // A stale peer event and a track event from an unexpected transceiver cannot
 // attach media to the fixed main feed.
 elements.disconnect.click();
-enter('4827-9163');
+enter('0123');
 await settle();
 const activePeer = peers.at(-1);
 const activeVideo = video('ui');
@@ -248,7 +252,7 @@ assert.equal(activePeer.connectionState, 'closed');
 assert.match(elements.status.textContent, /Unexpected video track rejected/);
 
 elements.disconnect.click();
-enter('4827-9163');
+enter('0123');
 await settle();
 const receiverMismatchPeer = peers.at(-1);
 const receiverMismatchVideo = video('ui');
@@ -262,7 +266,7 @@ assert.match(elements.status.textContent, /Unexpected video track rejected/);
 
 elements.disconnect.click();
 answerMIDOverride = '9';
-enter('4827-9163');
+enter('0123');
 await settle();
 assert.equal(peers.at(-1).answer, undefined);
 assert.equal(peers.at(-1).connectionState, 'closed');
@@ -270,7 +274,7 @@ assert.match(elements.status.textContent, /identity could not be verified/);
 
 elements.disconnect.click();
 answerDirectionOverride = 'recvonly';
-enter('4827-9163');
+enter('0123');
 await settle();
 assert.equal(peers.at(-1).answer, undefined);
 assert.equal(peers.at(-1).connectionState, 'closed');
@@ -278,38 +282,64 @@ assert.match(elements.status.textContent, /identity could not be verified/);
 assert.equal(timers.size, 0);
 
 elements.disconnect.click();
-enter('4827-9163');
+enter('0123');
 await settle();
 assert.equal(cell('driver'), undefined);
 assert.equal(offers.some(offer => offer.id === 'driver'), false);
-const driverPreview = elements['driver-preview'];
-driverPreview.checked = true;
-driverPreview.listeners.change();
+assert.equal(offers.some(offer => offer.id === 'driver'), false);
+// Revocation rejects a new offer and clears all locally attached media.
+credentialActive = false;
+elements.previews.checked = true;
+elements.previews.listeners.change();
 await settle();
-assert.deepEqual(offers.at(-1), {id: 'driver', profile: 'secondary'});
-assert.match(cell('driver').children[1].textContent, /sender permission and local consent/);
-assert.equal(video('driver').srcObject, null);
-driverPreview.checked = false;
-driverPreview.listeners.change();
-assert.equal(cell('driver'), undefined);
-driverAllowed = true;
-driverPreview.checked = true;
-driverPreview.listeners.change();
-await settle();
-const driverPeer = peers.at(-1);
-driverPeer.frame(video('driver'));
-assert(cell('driver').classList.contains('live'));
-assert.equal(peers.filter(peer => peer.connectionState !== 'closed').length, 4);
-driverAllowed = false;
-tick(1500);
-assert.equal(video('driver').srcObject, null);
-assert.equal(driverPeer.connectionState, 'closed');
-tick(500);
-await settle();
-assert.match(cell('driver').children[1].textContent, /sender permission and local consent/);
-assert.equal(peers.filter(peer => peer.connectionState !== 'closed').length, 3);
+assert.match(elements.status.textContent, /Access rejected/);
+assert.equal(video('ui').srcObject, null);
+assert(peers.every(peer => peer.connectionState === 'closed'));
+assert.equal(timers.size, 0);
+assert.equal(elements['access-code'].value, '');
+
+const priorPairings = pairings.length;
+for (const malformed of ['123', '12345', '0123-4567', '１２３４', ' 0123']) {
+  enter(malformed);
+  await settle();
+  assert.match(elements.status.textContent, /four-digit/);
+}
+assert.equal(pairings.length, priorPairings);
+
+// A late pairing response must not resurrect a disconnected viewer.
+holdPair = true;
+const peersBeforeAbort = peers.length;
+enter('0123');
+assert(pendingPair);
 elements.disconnect.click();
-assert.equal(driverPreview.checked, false);
-assert.equal(cell('driver'), undefined);
+assert(pendingPair.signal.aborted);
+pendingPair.resolve(new Response(JSON.stringify({schema: 1, device_id: 'A'.repeat(22), credential: token('a')}),
+  {headers: {'Content-Type': 'application/json'}}));
+await settle();
+assert.equal(peers.length, peersBeforeAbort);
+assert.equal(elements.status.textContent, 'Disconnected');
+assert.equal(timers.size, 0);
+
+// Disabled media is not failed enrollment. Retry explicitly without reusing
+// the consumed PIN or losing the in-memory credential.
+holdPair = false;
+credentialActive = true;
+mediaEnabled = false;
+elements.previews.checked = false;
+enter('0123');
+await settle();
+assert.match(elements.status.textContent, /Sender mirroring disabled/);
+assert.equal(elements.connect.textContent, 'Retry connection');
+assert.equal(video('ui').srcObject, null);
+const pairedBeforeRetry = pairings.length;
+mediaEnabled = true;
+elements.connect.click();
+await settle();
+assert.equal(pairings.length, pairedBeforeRetry);
+assert.deepEqual(offers.at(-1), {id: 'ui', profile: 'primary'});
+peers.at(-1).frame(video('ui'));
+assert(cell('ui').classList.contains('live'));
+elements.disconnect.click();
+assert(peers.every(peer => peer.connectionState === 'closed'));
 assert.equal(timers.size, 0);
 console.log('LAN_VIEWER_LIFECYCLE_PASS');
