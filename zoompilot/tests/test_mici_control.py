@@ -340,7 +340,7 @@ class MiciControlTests(unittest.TestCase):
             pair._client.applied.update(pairing_active=True, pair_code="4827", pair_expires_seconds=120)
             pair._client.pair_code, pair._client.pair_expires_seconds = "4827", 120
             pair._update_state()
-            self.assertIn("4827", pair._pin.value)
+            self.assertEqual("4827 / 120s / cancel", pair._pin.value)
             pair._render(None)
             self.assertTrue(protected)
             pair._pair()

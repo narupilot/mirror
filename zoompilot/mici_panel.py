@@ -16,6 +16,12 @@ except Exception:
     pass
 
 
+def update_value(button: BigButton, value: str):
+  # Native BigButton.set_value recomputes label layout, even for identical text.
+  if button.value != value:
+    button.set_value(value)
+
+
 class MirrorPage(NavScroller):
   def __init__(self):
     super().__init__()
@@ -79,10 +85,13 @@ class CommaMirrorLayout(MirrorPage):
     state = self._state()
     enabled = state.get("enabled")
     self._mirroring.set_checked(enabled is True)
-    self._mirroring.set_value("On" if enabled is True else "Off" if enabled is False else "Unavailable")
+    value = "On" if enabled is True else "Off" if enabled is False else "Unavailable"
+    if enabled is True and not state.get("bind_address"):
+      value = "On / Wi-Fi needed"
+    update_value(self._mirroring, value)
     self._mirroring.set_enabled(bool(state.get("service_ready") and type(enabled) is bool
                                    and self._client is not None and not self._client.busy))
-    self._devices.set_value(str(len(state["devices"])) if state else "--")
+    update_value(self._devices, str(len(state["devices"])) if state else "--")
     self._devices.set_enabled(bool(state))
     self._pair.set_enabled(bool(state))
 
@@ -114,14 +123,14 @@ class PairPage(MirrorPage):
       if not active and state.get("interface") and state.get("bind_address"):
         self._client.issue_pairing()
     if active and code and self._client is not None:
-      value = f"{code}  ·  {self._client.pair_expires_seconds}s  ·  cancel"
+      value = f"{code} / {self._client.pair_expires_seconds}s / cancel"
     elif active:
-      value = "Active · cancel"
+      value = "Active / cancel"
     elif state.get("interface") and state.get("bind_address"):
       value = "Generate one-time PIN"
     else:
       value = "LAN unavailable"
-    self._pin.set_value(value)
+    update_value(self._pin, value)
     self._pin.set_enabled(bool(state and self._client is not None and not self._client.busy
                                and (active or (state.get("interface") and state.get("bind_address")))))
 
@@ -129,6 +138,7 @@ class PairPage(MirrorPage):
 class DevicesPage(MirrorPage):
   def __init__(self):
     super().__init__()
+    self._shown = None
     self._rows = [BigButton("", "") for _ in range(16)]
     for row in self._rows:
       row.set_visible(False)
@@ -138,6 +148,10 @@ class DevicesPage(MirrorPage):
     super()._update_state()
     state = self._state()
     devices = state.get("devices", [])
+    shown = (state.get("driver_enabled"), tuple((d["id"], d["label"], d["scope"]) for d in devices))
+    if self._shown == shown:
+      return
+    self._shown = shown
     for index, row in enumerate(self._rows):
       row.set_visible(index < len(devices))
       if index < len(devices):
@@ -209,11 +223,11 @@ class DevicePage(MirrorPage):
   def _update_state(self):
     super()._update_state()
     device = self._record()
-    self._name.set_value(device["label"] if device else "--")
+    update_value(self._name, device["label"] if device else "--")
     active = self._state().get("driver_enabled")
     sharing = bool(device and device["scope"] == "driver" and active is True)
     self._cabin.set_checked(sharing)
-    self._cabin.set_value("On" if sharing else "Approval needed" if device and device["scope"] == "driver"
+    update_value(self._cabin, "On" if sharing else "Approval needed" if device and device["scope"] == "driver"
                           and active is False else "Off" if active is not None else "Unavailable")
     editable = bool(device and self._client is not None and not self._client.busy)
     self._name.set_enabled(editable)

@@ -6,7 +6,7 @@
 
 정차 상태에서 [Dev 설치 채널](https://github.com/narupilot/narupilot/tree/dev)의 배포 커밋과 [Mirror 패치 버전](https://github.com/narupilot/narupilot/blob/dev-source/docs/patches/mirror.md)을 구분합니다. PR 병합만으로 설치 채널은 갱신되지 않습니다. 배포 보류 시 소스 브랜치를 직접 설치하지 않습니다.
 
-Gen5W 0.2.0-preview.3 (8)과 Dev mirror@1.0.4를 함께 사용합니다. 기존 파일 등록 버전에서 전환할 때는 이전 기기를 devices에서 지운 뒤 다시 페어링하세요.
+Gen5W 0.2.0-preview.3 (8)과 Dev mirror@1.0.5(최소 1.0.4)를 함께 사용합니다. 기존 파일 등록 버전에서 전환할 때는 이전 기기를 devices에서 지운 뒤 다시 페어링하세요.
 
 1. 내장 버전에서는 comma four의 manager가 송신기를 시작합니다. 아래 독립 설치기나 ZoomPilot 캡처 패치를 중복 적용하지 않습니다. **Mirror → mirroring**으로 공유를 켜고 두 기기를 동일한 사설 Wi-Fi에 연결합니다.
 2. Gen5W에서 사설 Wi-Fi 송신기를 탐색하고 여러 결과가 있으면 의도한 경로와 송신기를 선택합니다. 탐색 결과는 주소 힌트이며 신뢰를 등록하지 않습니다.
