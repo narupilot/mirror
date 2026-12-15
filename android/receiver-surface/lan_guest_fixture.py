@@ -212,7 +212,7 @@ def run(args, stage, *, product_ui=False, three_feeds=False, simultaneous_thumbn
     lan, enrollment = prepare(stage, SimpleNamespace(host=host, guest=viewer, interface=interface),
                               scope, runtime_dir=remote)
     with ExitStack() as cleanup:
-        guest.shell(f"umask 077; mkdir {remote}; mkdir -m 700 {remote}/private")
+        guest.shell(f"umask 077; mkdir {remote} && mkdir {remote}/private && chmod 700 {remote}/private")
         cleanup.callback(guest.shell, f"rm -rf {remote}", check=False)
         paths = [stage / name for name in
                  ("mirror-integration", "guest-publisher", "fixture.cmip", "comma-fixture.pem", "comma-fixture.key")]
