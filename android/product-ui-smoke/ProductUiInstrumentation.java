@@ -5,6 +5,7 @@ import android.app.Instrumentation;
 import android.content.Context;
 import android.content.Intent;
 import android.graphics.Bitmap;
+import android.graphics.Canvas;
 import android.graphics.SurfaceTexture;
 import android.os.Bundle;
 import android.os.SystemClock;
@@ -29,10 +30,12 @@ import org.json.JSONObject;
 public final class ProductUiInstrumentation extends Instrumentation {
     private MainActivity activity;
     private boolean simultaneousMode;
+    private boolean screenshots;
 
     @Override public void onCreate(Bundle arguments) {
         super.onCreate(arguments);
         simultaneousMode = arguments != null && "true".equals(arguments.getString("simultaneous"));
+        screenshots = simultaneousMode;
         start();
     }
 
@@ -56,6 +59,16 @@ public final class ProductUiInstrumentation extends Instrumentation {
 
             phase = "malformed enrollment";
             openEnrollment();
+            capture("settings", true);
+            if (screenshots) {
+                onMain(() -> {
+                    require(dialogLabel("Enter certificate manually").performClick());
+                    return null;
+                });
+                capture("pairing", true);
+                closeEnrollment();
+                openEnrollment();
+            }
             enroll(fixture, fixture.getString("cert"), "123");
             onMain(() -> {
                 require(input("One-time PIN (XXXX-XXXX)").getError() != null);
@@ -78,11 +91,13 @@ public final class ProductUiInstrumentation extends Instrumentation {
             phase = "authenticated playback";
             enrollInOpenDialog(fixture, fixture.getString("cert"), fixture.getString("pairing_pin"));
             await(this::showingDecodedVideo, 18000);
+            capture("main-video", false);
             onMain(() -> { dumpDiagnostics("ui-live"); return null; });
 
             phase = "stale video";
             signal("lan-pause");
             await(() -> "Reconnecting".equals(state()) && covered(), 10000);
+            capture("disconnected", false);
 
             phase = "authenticated recovery";
             signal("lan-resume");
@@ -138,6 +153,7 @@ public final class ProductUiInstrumentation extends Instrumentation {
                     return null;
                 });
                 await(this::simultaneousRgb, 20000);
+                capture("four-panes", false);
 
                 phase = "cancel pending promotion without blanking the primary";
                 onMain(() -> {
@@ -210,6 +226,13 @@ public final class ProductUiInstrumentation extends Instrumentation {
                 phase = "focus regain restores bounded multiview";
                 signal("lan-foreground");
                 await(() -> hasFocus() && "wide".equals(selected()) && simultaneousRgb(), 25000);
+                if (screenshots) {
+                    phase = "driver permission denied";
+                    onMain(() -> { require(feedTile("driver").performClick()); return null; });
+                    await(() -> "driver".equals(selected()) && covered()
+                            && "Driver view requires sender permission and local consent".equals(state()), 12000);
+                    capture("permission-denied", false);
+                }
                 result.putString("stream", "\nANDROID_PRODUCT_UI_THREE_FEEDS_PASS\n"
                         + "ANDROID_PRODUCT_UI_SIMULTANEOUS_THREE_SURFACES_PASS\n");
             } else {
@@ -253,6 +276,47 @@ public final class ProductUiInstrumentation extends Instrumentation {
         try (java.io.OutputStream signal = getTargetContext().openFileOutput(name, Context.MODE_PRIVATE)) {
             signal.write(1);
         }
+    }
+
+    // Only empty synthetic enrollment dialogs are drawn. FLAG_SECURE remains
+    // set on the actual window; never render a populated credential field.
+    private void capture(String name, boolean emptyDialog) throws Exception {
+        if (!screenshots) return;
+        waitForIdleSync();
+        SystemClock.sleep(250); // Allow the compositor to present the asserted UI state.
+        if (!emptyDialog) {
+            onMain(() -> {
+                if ("main-video".equals(name)) require(showingDecodedVideo());
+                else if ("four-panes".equals(name)) require(simultaneousRgb());
+                else if ("disconnected".equals(name)) require("Reconnecting".equals(state()) && covered());
+                else if ("permission-denied".equals(name)) require(covered()
+                        && "Driver view requires sender permission and local consent".equals(state()));
+                else throw new AssertionError("Unknown screenshot state");
+                return null;
+            });
+        }
+        if (emptyDialog) {
+            onMain(() -> {
+                require(input("Sender IPv4").length() == 0);
+                require(input("One-time PIN (XXXX-XXXX)").length() == 0);
+                require(input("Sender certificate (PEM)").length() == 0);
+                View root = dialogRoot();
+                require(root != null && root.getWidth() > 0 && root.getHeight() > 0);
+                Bitmap bitmap = Bitmap.createBitmap(root.getWidth(), root.getHeight(), Bitmap.Config.ARGB_8888);
+                try (java.io.OutputStream out = getTargetContext().openFileOutput("screen-" + name + ".png", Context.MODE_PRIVATE)) {
+                    root.draw(new Canvas(bitmap));
+                    require(bitmap.compress(Bitmap.CompressFormat.PNG, 100, out));
+                } finally {
+                    bitmap.recycle();
+                }
+                return null;
+            });
+        }
+        signal("screen-" + name);
+        java.io.File ack = getTargetContext().getFileStreamPath("screen-" + name + "-ack");
+        long deadline = SystemClock.elapsedRealtime() + 12000;
+        while (!ack.exists() && SystemClock.elapsedRealtime() < deadline) SystemClock.sleep(50);
+        require(ack.exists());
     }
 
     private Object field(String name) throws Exception {

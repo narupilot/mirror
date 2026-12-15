@@ -1,0 +1,23 @@
+MICI asset provenance
+
+Inter-Medium.ttf and Inter-SemiBold.ttf are Inter font software, distributed
+under the SIL Open Font License 1.1. See LICENSE-Inter.txt.
+Copyright 2020 The Inter Project Authors (https://github.com/rsms/inter).
+Official license: https://github.com/rsms/inter/blob/v4.1/LICENSE.txt
+
+The four PNG icons are byte-identical to the openpilot LFS objects at
+https://github.com/commaai/openpilot/tree/64dce15d2592b306701995c1ab32ed09e2802be0/openpilot/selfdrive/assets/icons_mici
+The upstream openpilot license is in LICENSE-openpilot.txt.
+
+Binary files were retrieved from the corresponding paths in
+https://github.com/zoompilot/zoompilot/tree/62258a0d7ca1cbcf2267013bf2f77319fddb3ba0/openpilot/selfdrive/assets
+and checked against the SHA-256 and size of the pinned openpilot LFS pointers.
+No ZoomPilot-specific code or branding is included.
+
+SHA-256
+5249ae5f8ddfded34c98c6e3cf09e08f178f234e1bfa28a68f98f6f957628418  Inter-Medium.ttf
+98542636e6c900d04e987ca7a37e160a407df344be073fb041fd88f2cd90085a  Inter-SemiBold.ttf
+14b457d2dc19d8658f525cc6989c9cfcf0edaf695b18767514242acbdbe2a6dd  settings.png
+2273629450aa870f0964dd285721c35d3d313fb8b4684122215a65844ae744d0  device_icon.png
+5f47e636025e044977f278a35546e0fc971f48fd53c2eeafd3508e95c35f378f  cameras.png
+73c76e5240bdff64c1d1ed0ac2bb9c3fadb2fd61fbf8dc710b812757af8bcf6c  wifi_strength_full.png

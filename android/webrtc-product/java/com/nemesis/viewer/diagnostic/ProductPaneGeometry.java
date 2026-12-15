@@ -4,9 +4,9 @@ package com.nemesis.viewer.diagnostic;
 public final class ProductPaneGeometry {
     private static final int REFERENCE_WIDTH = 1920;
     private static final int REFERENCE_HEIGHT = 720;
-    private static final int REFERENCE_RAIL_WIDTH = 80;
-    private static final int REFERENCE_GAP = 4;
-    private static final int REFERENCE_SECONDARY_WIDTH = 424;
+    private static final int REFERENCE_RAIL_WIDTH = 144;
+    private static final int REFERENCE_GAP = 16;
+    private static final int REFERENCE_SECONDARY_WIDTH = 432;
 
     private ProductPaneGeometry() { }
 

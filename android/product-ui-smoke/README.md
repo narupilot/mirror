@@ -19,6 +19,15 @@ python3 android/product-ui-smoke/run-android.py --serial emulator-5554 \
   --simultaneous-thumbnails
 ```
 
+To retain synthetic screenshots, append `--screenshots NEW_DIRECTORY` to the
+simultaneous command. The directory must not already exist. The smoke waits
+for bounded host acknowledgements at six fixed UI states. Video, four panes,
+disconnection and permission denial are captured with emulator `screencap`.
+Settings and pairing are rendered from the **empty** secure dialog view on a
+Canvas, since Android protects that window from screen capture. No secure-window
+flag is removed, and no populated enrollment dialog is captured. The manual
+workflow uploads only the six validated PNGs after a successful run.
+
 Use a disposable, already booted root-ADB API 19 x86 emulator with the reference
 QEMU NAT interface for `--legacy-qemu-eth0`. On a guest supporting dummy/veth,
 omit that option. The runner reuses the isolated Pion guest and provisions

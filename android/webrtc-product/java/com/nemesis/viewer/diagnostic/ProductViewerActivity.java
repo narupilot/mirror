@@ -2,12 +2,12 @@ package com.nemesis.viewer.diagnostic;
 
 import android.app.Activity;
 import android.content.ActivityNotFoundException;
-import android.app.AlertDialog;
+import android.app.Dialog;
 import android.content.Intent;
 import android.content.SharedPreferences;
-import android.graphics.Canvas;
+import static com.nemesis.viewer.diagnostic.MiciUi.*;
 import android.graphics.Color;
-import android.graphics.Paint;
+
 import android.graphics.SurfaceTexture;
 import android.graphics.drawable.ColorDrawable;
 import android.os.Bundle;
@@ -25,7 +25,7 @@ import android.widget.Button;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
-import android.widget.ScrollView;
+
 import android.widget.TextView;
 import com.nemesis.viewer.Discovery;
 import com.nemesis.viewer.FeedPlaybackState;
@@ -76,8 +76,8 @@ public class ProductViewerActivity extends Activity implements TextureView.Surfa
                 thread.setDaemon(true);
                 return thread;
             }, new ThreadPoolExecutor.AbortPolicy());
-    private AlertDialog enrollmentDialog;
-    private AlertDialog discoveryRouteDialog;
+    private Dialog enrollmentDialog;
+    private Dialog discoveryRouteDialog;
     private EditText enrollmentHostField;
     private EditText enrollmentPortField;
     private EditText enrollmentCertificateField;
@@ -118,7 +118,13 @@ public class ProductViewerActivity extends Activity implements TextureView.Surfa
     private View cover;
     private String primaryState = "connecting";
     private String activePrimaryFeed;
+    private MiciUi ui;
     private TextView status;
+    private TextView railStatus;
+    private TextView welcome;
+    private View mainMessage;
+    private MiciUi.Badge liveBadge;
+    private final Map<String, MiciUi.Badge> badges = new HashMap<>();
     private SurfaceTexture texture;
     private SurfaceDecoder.Target target;
     private ViewerSession session;
@@ -152,29 +158,48 @@ public class ProductViewerActivity extends Activity implements TextureView.Surfa
         screen.setFitsSystemWindows(false);
         screen.setPadding(0, 0, 0, 0);
         screen.setBackgroundColor(Color.BLACK);
-        rail = new LinearLayout(this);
-        rail.setOrientation(LinearLayout.VERTICAL);
-        rail.setBackgroundColor(Color.rgb(24, 29, 36));
-        screen.addView(rail, new FrameLayout.LayoutParams(dp(80), -1, Gravity.LEFT | Gravity.TOP));
-        addIconButton(rail, IconButton.BACK, "Back", this::finish);
-        addIconButton(rail, IconButton.CONNECTION, "Connection settings", this::showSettings);
-        addIconButton(rail, IconButton.FEEDS, "Choose primary feed", this::showFeedPicker);
-        multiviewButton = addIconButton(rail, IconButton.MULTIVIEW, "Enable live road thumbnails",
+        ui = new MiciUi(this);
+        rail = ui.column();
+        rail.setBackgroundColor(INK);
+        int pad = ui.px(10);
+        rail.setPadding(pad, pad, pad, pad);
+        screen.addView(rail, new FrameLayout.LayoutParams(1, 1));
+        addIconButton(BACK, "Back", this::finish);
+        addIconButton(CAMERA, "Choose primary feed", this::showFeedPicker).setActivated(true);
+        multiviewButton = addIconButton(GRID, "Enable live road thumbnails",
                 () -> setLiveThumbnails(!liveThumbnails));
-        status = new TextView(this);
-        status.setGravity(Gravity.CENTER);
-        status.setTextColor(Color.rgb(163, 175, 190));
-        status.setTextSize(9);
-        status.setPadding(dp(2), dp(4), dp(2), dp(4));
-        status.setText("Enroll sender");
-        rail.addView(status, new LinearLayout.LayoutParams(-1, -2));
+        addIconButton(SETTINGS, "Connection settings", this::showSettings);
+        rail.addView(new View(this), new LinearLayout.LayoutParams(-1, 0, 1));
+        railStatus = ui.text("Offline", 18, MUTED, false);
+        railStatus.setGravity(Gravity.CENTER);
+        railStatus.setSingleLine();
+        railStatus.setPadding(0, 0, 0, ui.px(18));
+        rail.addView(railStatus, new LinearLayout.LayoutParams(-1, -2));
 
         secondaryPane = new FrameLayout(this);
         secondaryPane.setClickable(false);
         for (String feed : FeedSelectorModel.FEEDS) addFeedTile(feed);
 
-        video = new FrameLayout(this);
-        video.setBackgroundColor(Color.BLACK);
+        video = ui.card(true);
+        LinearLayout message = ui.column();
+        message.setGravity(Gravity.CENTER);
+        mainMessage = message;
+        welcome = ui.text("NaruPilot Mirror", 46, WHITE, true);
+        View connection = ui.icon(SIGNAL, null, null);
+        message.addView(connection, new LinearLayout.LayoutParams(ui.px(108), ui.px(108)));
+        message.addView(welcome);
+        status = ui.text("Enroll sender", 24, MUTED, false);
+        status.setGravity(Gravity.CENTER);
+        status.setPadding(ui.px(20), ui.px(14), ui.px(20), ui.px(14));
+        message.addView(status);
+        Button connect = ui.button("Connection settings", true);
+        connect.setOnClickListener(v -> showSettings());
+        message.addView(connect);
+        video.addView(message, new FrameLayout.LayoutParams(-1, -1));
+        liveBadge = ui.new Badge("LIVE");
+        liveBadge.tone(GREEN);
+        liveBadge.setVisibility(View.GONE);
+        ui.badge(video, liveBadge, true);
         video.addOnLayoutChangeListener((view, left, top, right, bottom,
                                         oldLeft, oldTop, oldRight, oldBottom) -> fitVideo());
         screen.addView(video, new FrameLayout.LayoutParams(1, 1, Gravity.LEFT | Gravity.TOP));
@@ -192,36 +217,48 @@ public class ProductViewerActivity extends Activity implements TextureView.Surfa
             // Do not log enrollment data or secrets. Re-pairing remains explicit in Settings.
             status.setText("Saved viewer authorization unavailable");
         }
+        if (config != null) status.setText("Connecting");
+        refreshPrimary();
     }
 
-    private View addIconButton(LinearLayout controls, int icon, String description, Runnable action) {
-        IconButton button = new IconButton(icon, description);
-        button.setOnClickListener(view -> action.run());
-        controls.addView(button, new LinearLayout.LayoutParams(-1, dp(56)));
+    private void refreshPrimary() {
+        boolean live = cover != null && cover.getVisibility() == View.INVISIBLE;
+        boolean switching = pendingPrimaryFeed != null;
+        mainMessage.setVisibility(live ? View.GONE : View.VISIBLE);
+        liveBadge.setVisibility(live ? View.VISIBLE : View.GONE);
+        if (live) {
+            liveBadge.setText(switching ? "Preparing " + FeedSelectorModel.title(pendingPrimaryFeed) : "LIVE");
+            liveBadge.tone(switching ? AMBER : GREEN);
+        }
+        railStatus.setText(live ? "Live" : config == null ? "Offline" : "Waiting");
+        railStatus.setTextColor(live ? GREEN : MUTED);
+        welcome.setText(config == null ? "NaruPilot Mirror" : FeedSelectorModel.title(selected));
+    }
+
+    private View addIconButton(int icon, String description, Runnable action) {
+        View button = ui.icon(icon, description, action);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, ui.px(98));
+        lp.bottomMargin = ui.px(8);
+        rail.addView(button, lp);
         return button;
     }
 
     private void addFeedTile(String feed) {
-        FrameLayout tile = new FrameLayout(this);
-        tile.setBackgroundColor(Color.rgb(36, 45, 55));
-        LinearLayout content = new LinearLayout(this);
-        content.setOrientation(LinearLayout.VERTICAL);
-        tile.addView(content, new FrameLayout.LayoutParams(-1, -1));
-        TextView title = new TextView(this);
-        title.setText(FeedSelectorModel.title(feed));
-        title.setTextColor(Color.rgb(228, 234, 240));
-        title.setTextSize(12);
-        title.setGravity(Gravity.CENTER_VERTICAL);
-        title.setPadding(dp(8), 0, dp(4), 0);
-        content.addView(title, new LinearLayout.LayoutParams(-1, dp(28)));
+        FrameLayout tile = ui.card(false);
         FrameLayout previewArea = new FrameLayout(this);
-        previewArea.setBackgroundColor(Color.rgb(9, 11, 14));
-        TextView preview = new TextView(this);
+        tile.addView(previewArea, new FrameLayout.LayoutParams(-1, -1));
+        TextView preview = ui.text("", 21, MUTED, false);
         preview.setGravity(Gravity.CENTER);
-        preview.setTextColor(Color.rgb(163, 175, 190));
-        preview.setTextSize(11);
+        preview.setPadding(ui.px(8), ui.px(42), ui.px(8), 0);
+        if ("driver".equals(feed)) {
+            View privacy = ui.icon(LOCK, null, null);
+            previewArea.addView(privacy, new FrameLayout.LayoutParams(ui.px(76), ui.px(76), Gravity.CENTER));
+            preview.setPadding(ui.px(8), ui.px(110), ui.px(8), 0);
+        }
         previewArea.addView(preview, new FrameLayout.LayoutParams(-1, -1));
-        content.addView(previewArea, new LinearLayout.LayoutParams(-1, 0, 1));
+        MiciUi.Badge title = ui.new Badge(FeedSelectorModel.title(feed));
+        badges.put(feed, title);
+        ui.badge(tile, title, false);
         tileStatus.put(feed, preview);
         feedTiles.put(feed, tile);
         previewAreas.put(feed, previewArea);
@@ -236,14 +273,26 @@ public class ProductViewerActivity extends Activity implements TextureView.Surfa
         if (screen == null || screen.getWidth() <= 0 || screen.getHeight() <= 0) return;
         int width = screen.getWidth();
         int height = screen.getHeight();
-        ProductPaneGeometry.Layout next = ProductPaneGeometry.calculate(width, height,
+        int margin = Math.min(ui.px(16), Math.min(width, height) / 32);
+        ProductPaneGeometry.Layout next = ProductPaneGeometry.calculate(width - margin, height - 2 * margin,
                 dp(48), dp(320), dp(160), dp(48));
+        int buttonHeight = Math.min(ui.px(98), Math.max(1, (height - ui.px(52)) / 5));
+        for (int i = 0; i < 4; i++) {
+            View button = rail.getChildAt(i);
+            ViewGroup.LayoutParams lp = button.getLayoutParams();
+            if (lp.height != buttonHeight) {
+                lp.height = buttonHeight;
+                button.setLayoutParams(lp);
+            }
+        }
+        railStatus.setVisibility(height >= ui.px(300) ? View.VISIBLE : View.GONE);
         boolean wasSupported = multiviewSupported;
         paneLayout = next;
         multiviewSupported = next.multiviewSupported;
         if (multiviewSupported) {
-            setBounds(rail, next.rail.x, next.rail.y, next.rail.width, next.rail.height);
-            setBounds(video, next.primary.x, next.primary.y, next.primary.width, next.primary.height);
+            setBounds(rail, 0, 0, next.rail.width, height);
+            setBounds(video, next.primary.x, margin, next.primary.width, next.primary.height);
+            setBounds(secondaryPane, 0, margin, width - margin, height - 2 * margin);
             secondaryPane.setVisibility(View.VISIBLE);
             placeSecondaryCards();
         } else {
@@ -297,7 +346,7 @@ public class ProductViewerActivity extends Activity implements TextureView.Surfa
         for (Map.Entry<String, TextView> item : tileStatus.entrySet()) {
             String feed = item.getKey();
             String state = FeedSelectorModel.previewStatus(feed, selected);
-            item.getValue().setText(state);
+            item.getValue().setText("driver".equals(feed) ? "Consent required" : "Tap to view");
             FrameLayout tile = feedTiles.get(feed);
             tile.setContentDescription(FeedSelectorModel.title(feed) + ", " + state);
             tile.setVisibility(multiviewSupported && !feed.equals(selected) ? View.VISIBLE : View.GONE);
@@ -308,72 +357,25 @@ public class ProductViewerActivity extends Activity implements TextureView.Surfa
         return Math.round(value * getResources().getDisplayMetrics().density);
     }
 
-    private final class IconButton extends View {
-        static final int BACK = 1;
-        static final int CONNECTION = 2;
-        static final int MULTIVIEW = 3;
-        static final int FEEDS = 4;
-        private final int icon;
-        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
-
-        IconButton(int icon, String description) {
-            super(ProductViewerActivity.this);
-            this.icon = icon;
-            setContentDescription(description);
-            setFocusable(true);
-            setClickable(true);
-            setMinimumHeight(dp(48));
-        }
-
-        @Override protected void onDraw(Canvas canvas) {
-            super.onDraw(canvas);
-            float cx = getWidth() / 2f;
-            float cy = getHeight() / 2f;
-            float unit = dp(1);
-            paint.setColor(isActivated() ? Color.rgb(131, 200, 170) : Color.rgb(228, 234, 240));
-            paint.setStrokeWidth(Math.max(1f, dp(2)));
-            paint.setStrokeCap(Paint.Cap.ROUND);
-            paint.setStyle(Paint.Style.STROKE);
-            if (icon == BACK) {
-                canvas.drawLine(cx + 8 * unit, cy, cx - 8 * unit, cy, paint);
-                canvas.drawLine(cx - 8 * unit, cy, cx, cy - 8 * unit, paint);
-                canvas.drawLine(cx - 8 * unit, cy, cx, cy + 8 * unit, paint);
-            } else if (icon == CONNECTION) {
-                canvas.drawCircle(cx, cy, 8 * unit, paint);
-                canvas.drawCircle(cx, cy, 2 * unit, paint);
-                canvas.drawLine(cx - 12 * unit, cy - 10 * unit, cx - 8 * unit, cy - 6 * unit, paint);
-                canvas.drawLine(cx + 12 * unit, cy + 10 * unit, cx + 8 * unit, cy + 6 * unit, paint);
-            } else if (icon == MULTIVIEW) {
-                float size = 16 * unit;
-                float gap = 3 * unit;
-                float cell = (size - gap) / 2;
-                float left = cx - size / 2;
-                float top = cy - size / 2;
-                for (int row = 0; row < 2; row++) {
-                    for (int column = 0; column < 2; column++) {
-                        float x = left + column * (cell + gap);
-                        float y = top + row * (cell + gap);
-                        canvas.drawRect(x, y, x + cell, y + cell, paint);
-                    }
-                }
-            } else {
-                for (int row = -1; row <= 1; row++) {
-                    float y = cy + row * 7 * unit;
-                    canvas.drawCircle(cx - 8 * unit, y, 1.5f * unit, paint);
-                    canvas.drawLine(cx - 2 * unit, y, cx + 8 * unit, y, paint);
-                }
-            }
-        }
-    }
-
     private void showFeedPicker() {
-        String[] labels = new String[FeedSelectorModel.FEEDS.size()];
-        for (int i = 0; i < labels.length; i++) labels[i] = FeedSelectorModel.title(FeedSelectorModel.FEEDS.get(i));
-        new AlertDialog.Builder(this).setTitle("Primary feed").setItems(labels, (dialog, index) ->
-                select(FeedSelectorModel.FEEDS.get(index)))
-                .setNeutralButton(driverPreview ? "Stop driver preview" : "Start driver preview",
-                        (dialog, which) -> setDriverPreview(!driverPreview))
-                .setNegativeButton("Cancel", null).show();
+        MiciUi.Sheet sheet = ui.new Sheet("Primary feed", null, 740);
+        for (String feed : FeedSelectorModel.FEEDS) {
+            Button choice = ui.button(FeedSelectorModel.title(feed)
+                    + (selected.equals(feed) ? "   ·   Selected" : ""), selected.equals(feed));
+            choice.setOnClickListener(v -> {
+                select(feed);
+                sheet.dismiss();
+            });
+            ui.row(sheet.body, choice);
+        }
+        ui.row(sheet.body, ui.text("Driver requires permission and local consent on the sender.", 19, MUTED, false));
+        Button driver = ui.button(driverPreview ? "Stop driver preview" : "Start driver preview", false);
+        driver.setOnClickListener(v -> {
+            setDriverPreview(!driverPreview);
+            sheet.dismiss();
+        });
+        ui.row(sheet.body, driver);
+        sheet.show();
     }
 
     @Override protected void onResume() {
@@ -511,9 +513,9 @@ public class ProductViewerActivity extends Activity implements TextureView.Surfa
             textureView = new TextureView(this);
             textureView.setSurfaceTextureListener(this);
             cover = new View(this);
-            cover.setBackgroundColor(Color.BLACK);
-            video.addView(textureView, new FrameLayout.LayoutParams(-1, -1, Gravity.CENTER));
-            video.addView(cover, new FrameLayout.LayoutParams(-1, -1));
+            cover.setBackgroundColor(INK);
+            video.addView(textureView, 0, new FrameLayout.LayoutParams(-1, -1, Gravity.CENTER));
+            video.addView(cover, 1, new FrameLayout.LayoutParams(-1, -1));
         }
         if (textureView.isAvailable()) startPrimary(textureView.getSurfaceTexture());
         if (target == null || !liveThumbnails || !multiviewSupported || !thumbnailStartup.admitsThumbnails()) return;
@@ -592,10 +594,12 @@ public class ProductViewerActivity extends Activity implements TextureView.Surfa
         if (textureView == null) return;
         if (cover != null) cover.setVisibility(View.VISIBLE);
         // Removing the view detaches its GL consumer before Target can release.
-        video.removeAllViews();
+        video.removeView(textureView);
+        video.removeView(cover);
         stopAttempt();
         textureView = null;
         cover = null;
+        refreshPrimary();
     }
 
     private void stopAttempt() {
@@ -624,6 +628,7 @@ public class ProductViewerActivity extends Activity implements TextureView.Surfa
                         SystemClock.elapsedRealtime(), FeedPlaybackState.DEFAULT_STALE_AFTER_MS)
                         .status == FeedPlaybackState.Status.RECEIVING) {
                     status.setText(primaryReceivingStatus());
+                    refreshPrimary();
                 }
                 reconcile();
             } else if ("driver".equals(feed) && "permission_denied".equals(primaryState)) {
@@ -641,6 +646,7 @@ public class ProductViewerActivity extends Activity implements TextureView.Surfa
             // decoder has returned its lease. Never reuse its or our old pixel queue.
             pendingPrimaryFeed = feed;
             status.setText(primaryReceivingStatus());
+            refreshPrimary();
             promoted.detach();
             return;
         }
@@ -744,6 +750,7 @@ public class ProductViewerActivity extends Activity implements TextureView.Surfa
                     }
                     cover.setVisibility("receiving".equals(state) && textureUpdated
                             ? View.INVISIBLE : View.VISIBLE);
+                    refreshPrimary();
                     switch (state) {
                         case "receiving":
                             status.setText(textureUpdated ? primaryReceivingStatus() : "Waiting for texture update");
@@ -919,7 +926,7 @@ public class ProductViewerActivity extends Activity implements TextureView.Surfa
         private final ProductConnection enrolled;
         private final FrameLayout frame = new FrameLayout(ProductViewerActivity.this);
         private final TextureView view = new TextureView(ProductViewerActivity.this);
-        private final TextView shade = new TextView(ProductViewerActivity.this);
+        private final TextView shade = ui.text("", 21, MUTED, false);
         private SurfaceDecoder.Target output;
         private ViewerSession playback;
         private boolean retired;
@@ -940,9 +947,8 @@ public class ProductViewerActivity extends Activity implements TextureView.Surfa
         void mount() {
             view.setSurfaceTextureListener(this);
             shade.setGravity(Gravity.CENTER);
-            shade.setTextColor(Color.LTGRAY);
-            shade.setTextSize(10);
-            shade.setBackgroundColor(Color.BLACK);
+            shade.setPadding(ui.px(10), ui.px(44), ui.px(10), 0);
+            shade.setBackgroundColor(INK);
             shade.setText("Connecting");
             frame.setBackgroundColor(Color.BLACK);
             frame.addView(view, new FrameLayout.LayoutParams(-1, -1, Gravity.CENTER));
@@ -963,6 +969,7 @@ public class ProductViewerActivity extends Activity implements TextureView.Surfa
             // detach before Target releases the retained SurfaceTexture.
             if (playback != null) playback.close();
             previewAreas.get(feed).removeView(frame);
+            badges.get(feed).tone(MUTED);
             tileStatus.get(feed).setVisibility(View.VISIBLE);
             if (!targetOwnsLease) releaseLease(feed);
         }
@@ -1011,6 +1018,7 @@ public class ProductViewerActivity extends Activity implements TextureView.Surfa
                                 SystemClock.elapsedRealtime(), FeedPlaybackState.DEFAULT_STALE_AFTER_MS);
                         boolean live = "receiving".equals(state) && snapshot.textureUpdates > 0;
                         shade.setVisibility(live ? View.INVISIBLE : View.VISIBLE);
+                        badges.get(feed).tone(live ? GREEN : "connecting".equals(state) ? MUTED : AMBER);
                         shade.setText("connecting".equals(state) ? "Connecting" :
                                 "receiving".equals(state) ? "Waiting for texture update" :
                                 "permission_denied".equals(state) ? ("driver".equals(id) ? "Sender permission and consent required"
@@ -1028,6 +1036,7 @@ public class ProductViewerActivity extends Activity implements TextureView.Surfa
             SurfaceDecoder.Target previous = output;
             output = null;
             shade.setVisibility(View.VISIBLE);
+            badges.get(feed).tone(MUTED);
             if (playback != null) playback.close();
             previous.detach();
             if (!retired) {
@@ -1048,6 +1057,7 @@ public class ProductViewerActivity extends Activity implements TextureView.Surfa
             if (playbackState.textureUpdated(generation.get(), SystemClock.elapsedRealtime())) {
                 recoveryFor(feed).recovered();
                 shade.setVisibility(View.INVISIBLE);
+                badges.get(feed).tone(GREEN);
             }
         }
 
@@ -1083,9 +1093,11 @@ public class ProductViewerActivity extends Activity implements TextureView.Surfa
         long generation = feedGeneration.get(feed).get();
         if (!feedPlayback.get(feed).textureUpdated(generation, SystemClock.elapsedRealtime())) return;
         recoveryFor(feed).recovered();
+        if ("receiving".equals(primaryState) && cover != null && cover.getVisibility() == View.INVISIBLE) return;
         if (cover != null) cover.setVisibility(View.INVISIBLE);
         primaryState = "receiving";
         status.setText(primaryReceivingStatus());
+        refreshPrimary();
         if (liveThumbnails) {
             thumbnailStartup.primaryReady();
             reconcile();
@@ -1095,55 +1107,62 @@ public class ProductViewerActivity extends Activity implements TextureView.Surfa
     private void showSettings() {
         if (enrollmentDialog != null) return;
         SharedPreferences stored = getSharedPreferences("viewer_settings", MODE_PRIVATE);
-        LinearLayout fields = new LinearLayout(this);
-        fields.setOrientation(LinearLayout.VERTICAL);
-        fields.setPadding(dp(16), 0, dp(16), 0);
-        ScrollView scroll = new ScrollView(this);
-        scroll.addView(fields);
-        EditText host = field(fields, "Sender IPv4", InputType.TYPE_CLASS_PHONE);
-        host.setText(stored.getString("host", ""));
-        EditText port = field(fields, "HTTPS port", InputType.TYPE_CLASS_NUMBER);
-        port.setText(stored.getString("port", "8769"));
-        EditText pin = field(fields, "One-time PIN (XXXX-XXXX)",
-                InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_VARIATION_PASSWORD);
-        pin.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(9)});
-        EditText certificate = field(fields, "Sender certificate (PEM)",
+        MiciUi.Sheet dialog = ui.new Sheet("Pair with sender", "Pair and connect", 1330);
+        boolean wide = screen.getWidth() >= ui.px(1060);
+        LinearLayout identity = ui.column();
+        LinearLayout network = ui.column();
+        if (wide) {
+            LinearLayout columns = new LinearLayout(this);
+            ui.half(columns, identity);
+            ui.half(columns, network);
+            ui.row(dialog.body, columns);
+        } else {
+            ui.row(dialog.body, identity);
+            ui.row(dialog.body, network);
+        }
+        ui.row(identity, ui.text("01    Sender certificate", 24, GREEN, true));
+        enrollmentCertificateStatus = ui.text(config == null
+                ? "Choose viewer-enrollment.json from local storage."
+                : "Saved sender certificate ready.", 20, MUTED, false);
+        ui.row(identity, enrollmentCertificateStatus);
+        Button importEnrollment = ui.button("Choose local enrollment file", false);
+        ui.row(identity, importEnrollment);
+        Button manualCertificate = ui.button("Enter certificate manually", false);
+        ui.row(identity, manualCertificate);
+        EditText certificate = ui.field("Sender certificate (PEM)",
                 InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
         certificate.setVisibility(View.GONE);
+        ui.row(identity, certificate);
+        enrollmentCertificateField = certificate;
+        if (config != null) certificate.setText(config.certificatePem);
+        enrollmentImportStatus = ui.text("Only use a file from your own sender.", 19, MUTED, false);
+        ui.row(identity, enrollmentImportStatus);
+
+        ui.row(network, ui.text("02    Local network", 24, GREEN, true));
+        LinearLayout endpoint = new LinearLayout(this);
+        EditText host = ui.field("Sender IPv4", InputType.TYPE_CLASS_PHONE);
+        host.setText(stored.getString("host", ""));
+        EditText port = ui.field("HTTPS port", InputType.TYPE_CLASS_NUMBER);
+        port.setText(stored.getString("port", "8769"));
         enrollmentHostField = host;
         enrollmentPortField = port;
-        enrollmentCertificateField = certificate;
-        if (config != null) {
-            certificate.setText(config.certificatePem);
-        }
-        enrollmentCertificateStatus = new TextView(this);
-        enrollmentCertificateStatus.setText(config == null
-                ? "No trusted sender selected. Choose the local enrollment file."
-                : "Saved sender certificate is ready for verified reconnection.");
-        fields.addView(enrollmentCertificateStatus, new LinearLayout.LayoutParams(-1, -2));
-        Button importEnrollment = new Button(this);
-        importEnrollment.setText("Choose local enrollment file");
-        fields.addView(importEnrollment, new LinearLayout.LayoutParams(-1, -2));
-        Button manualCertificate = new Button(this);
-        manualCertificate.setText("Enter certificate manually");
-        fields.addView(manualCertificate, new LinearLayout.LayoutParams(-1, -2));
-        enrollmentImportStatus = new TextView(this);
-        enrollmentImportStatus.setText("Select viewer-enrollment.json from this device. It contains no PIN or viewer credential.");
-        fields.addView(enrollmentImportStatus, new LinearLayout.LayoutParams(-1, -2));
-        TextView discoveryStatus = new TextView(this);
-        discoveryStatus.setText("Discovery only suggests a private address; it does not enroll or authenticate.");
-        fields.addView(discoveryStatus, new LinearLayout.LayoutParams(-1, -2));
-        Button discover = new Button(this);
-        discover.setText("Discover on local network");
-        fields.addView(discover, new LinearLayout.LayoutParams(-1, -2));
-        Button useSuggestion = new Button(this);
+        endpoint.addView(host, new LinearLayout.LayoutParams(0, -2, 2));
+        ui.half(endpoint, port);
+        ui.row(network, endpoint);
+        Button discover = ui.button("Discover on local network", false);
+        ui.row(network, discover);
+        Button useSuggestion = ui.button("Use suggested address", true);
+        useSuggestion.setVisibility(View.GONE);
+        ui.row(network, useSuggestion);
+        TextView discoveryStatus = ui.text("Discovery suggests an address only.", 19, MUTED, false);
+        ui.row(network, discoveryStatus);
+        ui.row(network, ui.text("03    PIN from MICI", 24, GREEN, true));
+        EditText pin = ui.field("One-time PIN (XXXX-XXXX)",
+                InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_VARIATION_PASSWORD);
+        pin.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(9)});
+        ui.row(network, pin);
         final String[] enrolledRouteInterface = new String[]{""};
         final Discovery.NetworkRoute[] selectedPairingRoute = new Discovery.NetworkRoute[]{null};
-        useSuggestion.setText("Use suggested address");
-        useSuggestion.setVisibility(View.GONE);
-        fields.addView(useSuggestion, new LinearLayout.LayoutParams(-1, -2));
-        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("Pair with sender")
-                .setView(scroll).setNegativeButton("Cancel", null).setPositiveButton("Pair and connect", null).create();
         enrollmentDialog = dialog;
         dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         dialog.setOnDismissListener(ignored -> {
@@ -1194,7 +1213,7 @@ public class ProductViewerActivity extends Activity implements TextureView.Surfa
                         }
                     });
         });
-        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
+        dialog.confirm.setOnClickListener(view -> {
             String address = host.getText().toString().trim();
             String portText = port.getText().toString().trim();
             String pem = certificate.getText().toString().trim();
@@ -1208,13 +1227,15 @@ public class ProductViewerActivity extends Activity implements TextureView.Surfa
             } catch (Exception rejected) {
                 pin.setError(rejected.getMessage() != null && rejected.getMessage().contains("PIN")
                         ? rejected.getMessage() : null);
-                certificate.setError("Check the private address and enrolled sender certificate");
+                discoveryStatus.setText(pin.getError() != null ? "Enter the eight digits shown in MICI."
+                        : "Check the private address and sender certificate.");
+                discoveryStatus.setTextColor(AMBER);
                 return;
             }
             pin.setText("");
             dialog.setCancelable(false);
-            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(false);
-            dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setEnabled(false);
+            dialog.confirm.setEnabled(false);
+            dialog.cancel.setEnabled(false);
             discoveryStatus.setText("Pairing over verified HTTPS…");
             final String routeInterfaceAtClick = enrolledRouteInterface[0];
             final Discovery.NetworkRoute routeAtClick = selectedPairingRoute[0];
@@ -1274,16 +1295,16 @@ public class ProductViewerActivity extends Activity implements TextureView.Surfa
                             reconcile();
                         } else if (!destroyed) {
                             dialog.setCancelable(true);
-                            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(true);
-                            dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setEnabled(true);
+                            dialog.confirm.setEnabled(true);
+                            dialog.cancel.setEnabled(true);
                             discoveryStatus.setText(failure == null ? "Pairing failed" : failure);
                         }
                     });
                 });
             } catch (RejectedExecutionException busy) {
                 dialog.setCancelable(true);
-                dialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(true);
-                dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setEnabled(true);
+                dialog.confirm.setEnabled(true);
+                dialog.cancel.setEnabled(true);
                 discoveryStatus.setText("Pairing is busy; try again");
             }
         });
@@ -1292,10 +1313,10 @@ public class ProductViewerActivity extends Activity implements TextureView.Surfa
     private void dismissEnrollment() {
         awaitingEnrollmentFile = false;
         discoveryLifecycle.cancelActive();
-        AlertDialog picker = discoveryRouteDialog;
+        Dialog picker = discoveryRouteDialog;
         discoveryRouteDialog = null;
         if (picker != null) picker.dismiss();
-        AlertDialog enrollment = enrollmentDialog;
+        Dialog enrollment = enrollmentDialog;
         enrollmentDialog = null;
         if (enrollment != null) enrollment.dismiss();
         enrollmentHostField = null;
@@ -1336,7 +1357,7 @@ public class ProductViewerActivity extends Activity implements TextureView.Surfa
             if (enrollmentImportStatus != null) enrollmentImportStatus.setText("Choose a local file from supported device storage.");
             return;
         }
-        final AlertDialog owner = enrollmentDialog;
+        final Dialog owner = enrollmentDialog;
         try {
             pairingWorker.execute(() -> {
                 ViewerEnrollmentFile.Imported imported = null;
@@ -1386,12 +1407,15 @@ public class ProductViewerActivity extends Activity implements TextureView.Surfa
 
     private void chooseDiscoveryRoute(List<Discovery.NetworkRoute> routes, TextView status,
                                       DiscoveryResult<Discovery.NetworkRoute> selection) {
-        String[] labels = new String[routes.size()];
-        for (int i = 0; i < labels.length; i++) labels[i] = routes.get(i).toString();
-        AlertDialog picker = new AlertDialog.Builder(this).setTitle("Choose a local route")
-                .setItems(labels, (dialog, index) -> selection.use(routes.get(index)))
-                .setNegativeButton("Cancel", (dialog, index) ->
-                        status.setText("Discovery cancelled. You can enter the address manually.")).create();
+        MiciUi.Sheet picker = ui.new Sheet("Choose a local route", null, 860);
+        for (Discovery.NetworkRoute route : routes) {
+            Button option = ui.button(route.toString(), false);
+            option.setOnClickListener(view -> {
+                picker.dismiss();
+                selection.use(route);
+            });
+            ui.row(picker.body, option);
+        }
         discoveryRouteDialog = picker;
         picker.setOnCancelListener(ignored ->
                 status.setText("Discovery cancelled. You can enter the address manually."));
@@ -1411,7 +1435,7 @@ public class ProductViewerActivity extends Activity implements TextureView.Surfa
         void use(T result);
     }
 
-    private <T> void runDiscovery(AlertDialog owner, Button button, TextView status, String pending,
+    private <T> void runDiscovery(Dialog owner, Button button, TextView status, String pending,
                                   DiscoveryTask<T> task, DiscoveryResult<T> callback) {
         if (enrollmentDialog != owner || !owner.isShowing()) return;
         button.setEnabled(false);
@@ -1443,11 +1467,4 @@ public class ProductViewerActivity extends Activity implements TextureView.Surfa
         }
     }
 
-    private EditText field(LinearLayout fields, String label, int inputType) {
-        EditText field = new EditText(this);
-        field.setHint(label);
-        field.setInputType(inputType);
-        fields.addView(field, new LinearLayout.LayoutParams(-1, -2));
-        return field;
-    }
 }

@@ -33,7 +33,7 @@ mkdir -p "$stage/classes" "$stage/zip/lib/x86"
 bash "$here/compile-java.sh" "$platform" "$stage/classes"
 "${java_bin}jar" cf "$stage/test.jar" -C "$stage/classes" .
 "$tools/d8" --min-api 19 --lib "$platform" --output "$stage/zip" "$stage/test.jar"
-"$tools/aapt2" link -I "$link_platform" --manifest "$here/AndroidManifest.xml" \
+"$tools/aapt2" link -A "$repo/android/webrtc-product/assets" -I "$link_platform" --manifest "$here/AndroidManifest.xml" \
     --min-sdk-version 19 --target-sdk-version 28 -o "$stage/test.apk"
 cp "$library" "$stage/zip/lib/x86/libcomma_receiver.so"
 (cd "$stage/zip" && zip -q -0 ../test.apk classes.dex lib/x86/libcomma_receiver.so)

@@ -17,13 +17,13 @@ public final class ProductPaneGeometryTest {
     private static void testReferenceCanvas() {
         ProductPaneGeometry.Layout layout = calculate(1920, 720);
         check(layout.multiviewSupported, "reference canvas supports multiview");
-        rect(layout.rail, 0, 0, 80, 720, "rail");
-        rect(layout.primary, 84, 0, 1408, 720, "primary");
-        rect(layout.secondaryTop, 1496, 0, 424, 237, "top secondary");
-        rect(layout.secondaryMiddle, 1496, 241, 424, 238, "middle secondary");
-        rect(layout.secondaryBottom, 1496, 483, 424, 237, "bottom secondary");
-        check(layout.primary.right() + 4 == layout.secondaryTop.x, "right horizontal gap is exact");
-        check(layout.rail.width + 4 == layout.primary.x, "left horizontal gap is exact");
+        rect(layout.rail, 0, 0, 144, 720, "rail");
+        rect(layout.primary, 160, 0, 1312, 720, "primary");
+        rect(layout.secondaryTop, 1488, 0, 432, 229, "top secondary");
+        rect(layout.secondaryMiddle, 1488, 245, 432, 230, "middle secondary");
+        rect(layout.secondaryBottom, 1488, 491, 432, 229, "bottom secondary");
+        check(layout.primary.right() + 16 == layout.secondaryTop.x, "right horizontal gap is exact");
+        check(layout.rail.width + 16 == layout.primary.x, "left horizontal gap is exact");
     }
 
     private static void testScaledCanvasesAndExactPartition() {
@@ -32,8 +32,8 @@ public final class ProductPaneGeometryTest {
         verifyCanvas(2048, 900);
 
         ProductPaneGeometry.Layout layout = calculate(1280, 720);
-        check(layout.rail.width == 53, "rail scales from reference width");
-        check(layout.secondaryTop.width == 283, "secondary width scales from reference width");
+        check(layout.rail.width == 96, "rail scales from reference width");
+        check(layout.secondaryTop.width == 288, "secondary width scales from reference width");
         check(layout.secondaryTop.x + layout.secondaryTop.width == 1280,
                 "scaled right edge ends at exact content width");
         check(layout.secondaryTop.height + layout.secondaryMiddle.height

@@ -457,7 +457,7 @@ jobs:
           avdmanager create avd --name comma-api19-x86 \
             --package 'system-images;android-19;default;x86' --force <<< 'no'
           emulator -avd comma-api19-x86 -no-window -no-audio -no-boot-anim \
-            -gpu swiftshader_indirect -accel on -wipe-data \
+            -gpu swiftshader_indirect -accel on -wipe-data -skin 1920x720 -dpi-device 160 \
             > "$RUNNER_TEMP/comma-api19-emulator.log" 2>&1 &
           emulator_pid=$!
           cleanup() {
@@ -493,8 +493,14 @@ jobs:
           python3 android/product-ui-smoke/run-android.py \
             --serial emulator-5554 --sdk "$ANDROID_SDK_ROOT" \
             --apk "$RUNNER_TEMP/comma-product-ui-smoke.apk" --legacy-qemu-eth0 \
-            --simultaneous-thumbnails
+            --simultaneous-thumbnails --screenshots "$RUNNER_TEMP/comma-product-ui-screens"
           API19_KVM_SMOKE
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: api19-synthetic-product-ui-screens
+          path: ${{ runner.temp }}/comma-product-ui-screens/*.png
+          if-no-files-found: error
+          retention-days: 7
 
   product-candidate:
     name: API 19 ${{ matrix.abi }} unsigned product candidate
