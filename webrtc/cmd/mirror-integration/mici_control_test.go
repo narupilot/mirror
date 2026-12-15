@@ -534,8 +534,11 @@ func TestMICIDeviceLabelCAScopeProtocolAndTighteningTargetsOnlyRoadSessions(t *t
 	if err != nil || scopeRequest.ExpectedScope != "road" || scopeRequest.Scope != "ui" || scopeRequest.Label != "" || scopeRequest.ExpectedRevision == nil || *scopeRequest.ExpectedRevision != 1 {
 		t.Fatalf("valid MICI CAS scope request rejected: %+v %v", scopeRequest, err)
 	}
-	if _, err := readMICIRequest(strings.NewReader(`{"schema":2,"action":"set_device_scope","device_id":"` + device.ID + `","expected_scope":"road","expected_revision":1,"scope":"driver"}` + "\n")); err == nil {
+	if _, err := readMICIRequest(strings.NewReader(`{"schema":2,"action":"set_device_scope","device_id":"` + device.ID + `","expected_scope":"road","expected_revision":1,"scope":"unsupported"}` + "\n")); err == nil {
 		t.Fatal("unsupported scope accepted by MICI parser")
+	}
+	if err := admission.SetDeviceScope(device.ID, "ui", 2, "driver"); err == nil {
+		t.Fatal("unmanaged sender accepted driver scope")
 	}
 	if _, err := readMICIRequest(strings.NewReader(`{"schema":2,"action":"set_device_scope","device_id":"` + device.ID + `","expected_scope":"ui","scope":"road"}` + "\n")); err == nil {
 		t.Fatal("scope compare-and-set accepted missing revision")
