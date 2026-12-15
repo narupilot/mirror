@@ -8,7 +8,7 @@ Date: 2026-12-05
 
 The sender now has a persistent native V4L2 helper wired to the real-source
 dispatcher path. It is opt-in through the reviewed sender activation marker,
-admits at most one native session, and fails closed unless the exact Qualcomm
+admits at most four native sessions, and fails closed unless the exact Qualcomm
 node, returned formats, controls, buffer limits, frame rate, timestamps, and
 emitted SPS/AUs pass runtime checks. This is an implementation candidate, not
 evidence that the target driver accepts the helper's buffers or settings.
@@ -51,7 +51,7 @@ reviewed.
   per admitted feed/profile. RGBA UI is converted to NV12 in the helper; road
   NV12 preserves source stride and UV offset. Unsupported crop/layout metadata
   is rejected. There is no production software or JPEG fallback.
-- Native admission is capped at one session until target capacity is measured.
+- Native admission allows four sessions. Target throughput remains unmeasured.
   Three-process FFmpeg capacity remains synthetic-test-only. Installation is
   inactive by default; a separate digest-approved manual activation action
   starts only this project service and never enables boot startup.
@@ -61,7 +61,7 @@ reviewed.
   SPS/PPS, requires an actual IDR after startup and PLI, drops dependent P
   frames while waiting, and repeats validated config before a recovery IDR.
 - Python tests cover the dispatcher contract, profile gate, PLI output-queue
-  recovery, one-session admission, and protocol limits. Linux fake-driver tests
+  recovery, four-session admission, and protocol limits. Linux fake-driver tests
   model the UAPI request sequence, USERPTR/fd descriptor shape, equivalent and
   incorrect frame-rate returns, buffer bounds, config/IDR/P/PLI sequencing,
   and repeated `EAGAIN` timeout. They do not model a Qualcomm kernel or prove

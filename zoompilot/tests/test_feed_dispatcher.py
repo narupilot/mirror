@@ -389,7 +389,8 @@ class NativeAdmissionBackoffTests(unittest.TestCase):
         })
         dispatcher = self.make_dispatcher(coordinator)
         demand_both = profile_demand(("wide", "primary", 8), ("ui", "primary", 1))
-        with (patch("zoompilot.feed_dispatcher.time.monotonic", side_effect=lambda: clock["now"]),
+        with (patch.object(dispatcher, "_encoder_capacity", return_value=1),
+              patch("zoompilot.feed_dispatcher.time.monotonic", side_effect=lambda: clock["now"]),
               patch("zoompilot.feed_dispatcher.NativeV4L2Session", self.NativeSession)):
             self.NativeSession.instances = []
             self.NativeSession.fail_wide_start = False
@@ -512,7 +513,7 @@ class NativeAdmissionBackoffTests(unittest.TestCase):
 
             state = dispatcher.active["ui"]
             dispatcher._close_encoder("ui", state, PRIMARY)
-            state.last_submitted.pop(PRIMARY, None)
+            state.next_due_ns.pop(PRIMARY, None)
             self.assertNotIn(PRIMARY, state.ready_profiles,
                              "a replacement helper must not inherit old readiness")
             dispatcher.reconcile(request)
@@ -538,7 +539,8 @@ class NativeAdmissionBackoffTests(unittest.TestCase):
         })
         dispatcher = self.make_dispatcher(coordinator)
         demand_both = profile_demand(("wide", "primary", 8), ("ui", "primary", 1))
-        with (patch("zoompilot.feed_dispatcher.time.monotonic", side_effect=lambda: clock["now"]),
+        with (patch.object(dispatcher, "_encoder_capacity", return_value=1),
+              patch("zoompilot.feed_dispatcher.time.monotonic", side_effect=lambda: clock["now"]),
               patch("zoompilot.feed_dispatcher.NativeV4L2Session", self.NativeSession)):
             self.NativeSession.instances = []
             self.NativeSession.fail_wide_start = True
@@ -579,7 +581,8 @@ class NativeAdmissionBackoffTests(unittest.TestCase):
         })
         dispatcher = self.make_dispatcher(coordinator)
         demand_both = profile_demand(("wide", "primary", 8), ("ui", "primary", 1))
-        with (patch("zoompilot.feed_dispatcher.time.monotonic", side_effect=lambda: clock["now"]),
+        with (patch.object(dispatcher, "_encoder_capacity", return_value=1),
+              patch("zoompilot.feed_dispatcher.time.monotonic", side_effect=lambda: clock["now"]),
               patch("zoompilot.feed_dispatcher.NativeV4L2Session", self.NativeSession)):
             self.NativeSession.instances = []
             self.NativeSession.fail_wide_start = False
@@ -625,7 +628,7 @@ class KeyframeFeedbackTests(unittest.TestCase):
                                     encoder_backend="ffmpeg-synthetic", synthetic_test=True)
         dispatcher.active["wide"] = _ActiveFeed(
             lease=("wide", PRIMARY, 1), profiles={PRIMARY: 1}, last_sent={},
-            last_submitted={}, ready_profiles=set(), encoders={PRIMARY: session},
+            next_due_ns={}, ready_profiles=set(), encoders={PRIMARY: session},
             epochs={}, profile_retry={},
         )
         dispatcher.reconcile({
@@ -640,7 +643,7 @@ class KeyframeFeedbackTests(unittest.TestCase):
                                     encoder_backend="ffmpeg-synthetic", synthetic_test=True)
         state = _ActiveFeed(
             lease=("ui", PRIMARY, 1), profiles={PRIMARY: 1}, last_sent={},
-            last_submitted={}, ready_profiles=set(), encoders={}, epochs={}, profile_retry={},
+            next_due_ns={}, ready_profiles=set(), encoders={}, epochs={}, profile_retry={},
         )
         dispatcher.active["ui"] = state
         dispatcher.reconcile({
@@ -659,7 +662,7 @@ class KeyframeFeedbackTests(unittest.TestCase):
                                     encoder_backend="ffmpeg-synthetic", synthetic_test=True)
         dispatcher.active["wide"] = _ActiveFeed(
             lease=("wide", PRIMARY, 1), profiles={PRIMARY: 1}, last_sent={},
-            last_submitted={}, ready_profiles=set(), encoders={PRIMARY: NoKeyframeControl(
+            next_due_ns={}, ready_profiles=set(), encoders={PRIMARY: NoKeyframeControl(
                 width=64, height=64, fps=20, encoder="test-backend", ffmpeg="",
                 synthetic_test=True, pixel_format="nv12", output_size=None,
             )}, epochs={}, profile_retry={},
@@ -733,7 +736,7 @@ class ReceiverBitrateFeedbackTests(unittest.TestCase):
         )
         self.dispatcher.active["ui"] = _ActiveFeed(
             lease=("ui", PRIMARY, 1), profiles={PRIMARY: 2}, last_sent={},
-            last_submitted={}, ready_profiles={PRIMARY}, encoders={PRIMARY: self.session},
+            next_due_ns={}, ready_profiles={PRIMARY}, encoders={PRIMARY: self.session},
             epochs={}, profile_retry={},
         )
 
@@ -1352,7 +1355,7 @@ class FeedDispatcherTests(unittest.TestCase):
             self.assertTrue(first.closed)
             self.assertEqual(dispatcher._profile_retry_after[("ui", PRIMARY)], 1_000.5)
             coordinator.samples["ui"].append(raw_ui(2))
-            dispatcher.active["ui"].last_submitted.clear()
+            dispatcher.active["ui"].next_due_ns.clear()
             dispatcher.dispatch_once()
             dispatcher.dispatch_once()
             self.assertEqual([unit.feed_id for unit in publisher.records], ["wide"],
