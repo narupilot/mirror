@@ -2,7 +2,7 @@
 
 제품 앱은 `android/webrtc-product/`에서 빌드하며 패키지 ID `io.github.dltkddnr04.commamirror`와 런처 액티비티 `com.nemesis.viewer.MainActivity`를 유지합니다. 네이티브 수신 전용 H.264 피어는 JNI를 통해 libdatachannel v0.24.6, OpenSSL 3.6.5 및 저장소의 NDK 크로스 빌드 스크립트를 사용합니다. H.264 액세스 유닛은 Android MediaCodec 기반 Surface 렌더러에 전달됩니다.
 
-탐색은 선택한 사설 Wi-Fi 경로에서 주소만 제안합니다. MICI에 표시된 4자리 일회용 PIN을 입력하고 명시적으로 페어링합니다. 최초 연결은 TLS 인증서와 호스트명을 확인한 뒤 해당 인증서를 고정하며 이후에는 같은 신원만 허용합니다. 최초 사용 시 중간자 공격 위험이 있으므로 신뢰하는 네트워크에서 의도한 송신기를 확인하세요. 인증서가 바뀌면 명시적으로 다시 페어링해야 합니다. 앱은 반환된 기기별 자격 증명을 Android Keystore로 보호합니다. UI와 전방 광각·협각을 지원하며 운전자 영상은 별도 로컬 동의와 기기 권한 없이는 사용할 수 없습니다.
+탐색은 선택한 사설 Wi-Fi 경로에서 주소만 제안합니다. MICI에 표시된 4자리 일회용 PIN을 입력하고 명시적으로 페어링합니다. 최초 연결은 TLS 인증서와 호스트명을 확인한 뒤 해당 인증서를 고정하며 이후에는 같은 신원만 허용합니다. 최초 사용 시 중간자 공격 위험이 있으므로 신뢰하는 네트워크에서 의도한 송신기를 확인하세요. 인증서가 바뀌면 명시적으로 다시 페어링해야 합니다. 앱은 반환된 기기별 자격 증명을 Android Keystore로 보호합니다. UI와 전방 광각·협각을 지원하며 운전자 영상은 기기별 권한과 별도 로컬 동의가 필요하며 현재 제품 소스는 활성화되지 않습니다.
 
 기존 JPEG/HTTP 앱, 폴링 구현, Gradle 모듈, 빌드 스크립트 및 CI 워크플로는 제거되었습니다. JPEG 대체 경로는 없습니다. 합성 진단 및 픽스처 대상은 제품 앱과 분리되어 있습니다.
 
@@ -15,7 +15,7 @@
 ```sh
 bash scripts/build_webrtc_product_candidate.sh \
   armeabi-v7a /path/to/libcomma_receiver.so /path/to/android-elf.json \
-  0.2.0-preview.2 7 /tmp/CommaMirrorWebRtc-unsigned.apk
+  0.2.0-preview.3 8 /tmp/CommaMirrorWebRtc-unsigned.apk
 ```
 
 스크립트는 JNI 감사 해시, 앱 식별자, 런처 액티비티, API 수준, 권한 및 DEX 내용을 검증합니다. 서명하거나 설치하지는 않습니다. 배포는 보호된 워크플로와 기존에 고정된 APK 인증서를 사용합니다. [서명](signing.md)을 참고하세요.

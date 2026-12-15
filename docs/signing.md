@@ -56,7 +56,7 @@ JKS의 암호화된 백업은 접근이 제한된 팀 저장소에 보관하고 
 ```sh
 # 버전 예시입니다. 실제 승인된 릴리스 버전과 Gen5W ABI를 사용하세요.
 bash scripts/sign_webrtc_release.sh /path/to/product-unsigned.apk /path/to/new-output \
-  0.2.0-preview.2 7 armeabi-v7a
+  0.2.0-preview.3 8 armeabi-v7a
 ```
 
 이 명령은 서명 입력에 접근하기 전에 설치된 앱 ID와 런처 액티비티, 이전 개발 빌드보다 높은 버전 코드, API 19 및 선택한 네이티브 라이브러리의 ELF ABI와 최소 Android API를 검사합니다. 이후 기존 고정 서명자와 v1 서명을 확인하고 동일한 서명 바이트로 Manager 및 USB 아카이브를 생성합니다. 래퍼는 릴리스를 게시하거나 설치하지 않으며 구성된 빌드 단계 외부에서 비밀 값을 사용하지 않습니다. 서명 APK를 확보했다고 실기기 인수가 완료되는 것은 아닙니다. 기존 JPEG APK 빌드 경로 및 APK 전용 패키징 명령은 제거했습니다. 게시된 JPEG 릴리스는 과거 산출물이며 업데이트 또는 런타임 대체 경로로 지원하지 않습니다.

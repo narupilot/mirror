@@ -31,7 +31,7 @@ After both diagnostic ABI jobs pass, the separate `product-candidate` job
 downloads the matching same-run audited native artifact, verifies its
 checksums and API/ABI report, and builds the maintained product manifest and
 Java receiver at package `io.github.dltkddnr04.commamirror`, version
-`0.2.0-preview.2` / code `7`. It stages an **unsigned** APK beside the native
+`0.2.0-preview.3` / code `8`. It stages an **unsigned** APK beside the native
 audit, SPDX inventory, license notices and a checksum list as
 `webrtc-product-unsigned-api19-{x86,armeabi-v7a}`. This is a CI candidate
 artifact, not an installable update or release. Its status explicitly blocks
@@ -71,7 +71,7 @@ SOURCE_SHA='0123456789abcdef0123456789abcdef01234567'
 python3 -m scripts.intake_webrtc_product_candidate \
   --bundle /path/to/extracted/webrtc-product-unsigned-api19-armeabi-v7a \
   --source-sha "$SOURCE_SHA" \
-  --version 0.2.0-preview.2 --version-code 7 --abi armeabi-v7a \
+  --version 0.2.0-preview.3 --version-code 8 --abi armeabi-v7a \
   --aapt2 "$ANDROID_SDK_ROOT/build-tools/35.0.0/aapt2" \
   --apkanalyzer "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/apkanalyzer"
 ```
@@ -104,7 +104,7 @@ migration pass. Sender private state must survive the approved reboot/recovery
 check. All parked video, performance, OEM-priority, rollback, removal and
 launcher-cleanup evidence remains required.
 
-Every other version, including later previews unless separately reviewed,
+Every other version, including the current `0.2.0-preview.3` / code `8`,
 uses the formal update matrix and still requires a successful in-place update
 and connection-settings preservation.
 

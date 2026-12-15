@@ -184,9 +184,10 @@ private `mici.sock`; it cannot start the service or change approval, boot, or
 encoder policy. It shows sender-reported applied state and measured receive
 metrics only (`--` when unavailable). It also issues and cancels one-time PINs
 and lists, renames, or revokes individually enrolled viewers. New viewers start
-with UI-only access. The owner can explicitly allow them to view the Wide and
-Narrow feeds or return them to UI-only. Driver video and remote input are not
-granted.
+with UI and road access. The owner can restrict a viewer to UI-only or revoke
+it. Cabin permission and live local consent are separate controls; the current
+sender has no active Driver source, so neither pairing nor permission alone
+provides Driver video. Remote input is not granted.
 The command
 rechecks the target evidence and running AGNOS identity; repeating an install
 on the already-correct hook is a no-op:
