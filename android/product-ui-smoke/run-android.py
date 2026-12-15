@@ -82,9 +82,11 @@ def run_with_screens(args, stage):
 
 
 def color_fixture(stage, feed, color, profile=PRIMARY):
+    # Match the aspect of the UI and road inputs while retaining the strict RGB oracle.
+    size = "536x240" if feed == "ui" else "336x190"
     encoded = subprocess.check_output([
         "ffmpeg", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i",
-        f"color=c={color}:s=64x48:r=1", "-frames:v", "1", "-pix_fmt", "yuv420p",
+        f"color=c={color}:s={size}:r=1", "-frames:v", "1", "-pix_fmt", "yuv420p",
         "-threads", "1", "-c:v", "libx264", "-profile:v", "baseline", "-level:v", "3.1",
         "-preset", "ultrafast", "-tune", "zerolatency", "-x264-params", "repeat-headers=1",
         "-f", "h264", "pipe:1",

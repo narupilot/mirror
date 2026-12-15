@@ -120,7 +120,7 @@ public class ProductViewerActivity extends Activity implements TextureView.Surfa
     private String activePrimaryFeed;
     private MiciUi ui;
     private TextView status;
-    private TextView railStatus;
+    private MiciUi.Badge railStatus;
     private TextView welcome;
     private View connectionIcon;
     private View privacyIcon;
@@ -173,7 +173,7 @@ public class ProductViewerActivity extends Activity implements TextureView.Surfa
                 () -> setLiveThumbnails(!liveThumbnails));
         addIconButton(SETTINGS, "Connection settings", this::showSettings);
         rail.addView(new View(this), new LinearLayout.LayoutParams(-1, 0, 1));
-        railStatus = ui.text("Offline", 18, MUTED, false);
+        railStatus = ui.new Badge("Offline", true);
         railStatus.setGravity(Gravity.CENTER);
         railStatus.setSingleLine();
         railStatus.setPadding(0, 0, 0, ui.px(18));
@@ -206,7 +206,8 @@ public class ProductViewerActivity extends Activity implements TextureView.Surfa
                 showSettings();
             }
         });
-        message.addView(mainAction);
+        mainAction.setMinWidth(ui.px(322));
+        message.addView(mainAction, new LinearLayout.LayoutParams(-2, -2));
         video.addView(message, new FrameLayout.LayoutParams(-1, -1));
         liveBadge = ui.new Badge("LIVE");
         liveBadge.tone(GREEN);
@@ -246,7 +247,7 @@ public class ProductViewerActivity extends Activity implements TextureView.Surfa
         boolean unavailable = "feed_unavailable".equals(primaryState);
         boolean rejected = denied || "authentication_failed".equals(primaryState) || "trust_failed".equals(primaryState);
         railStatus.setText(live ? "Live" : rejected ? "Locked" : config == null ? "Offline" : "Waiting");
-        railStatus.setTextColor(live ? GREEN : rejected || unavailable ? AMBER : MUTED);
+        railStatus.tone(live ? GREEN : rejected || unavailable ? AMBER : MUTED);
         if (live) return;
         connectionIcon.setVisibility(rejected ? View.GONE : View.VISIBLE);
         privacyIcon.setVisibility(rejected ? View.VISIBLE : View.GONE);
@@ -295,7 +296,7 @@ public class ProductViewerActivity extends Activity implements TextureView.Surfa
         int height = screen.getHeight();
         ProductPaneGeometry.Layout next = ProductPaneGeometry.calculate(width, height,
                 dp(48) + 2 * ui.px(10), dp(320), dp(160), Math.max(dp(48), ui.px(144)));
-        boolean showLabel = height >= dp(48) * 4 + ui.px(96);
+        boolean showLabel = next.multiviewSupported && next.rail.width >= ui.px(114) && height >= dp(48) * 4 + ui.px(96);
         int available = height - ui.px(52) - (showLabel ? ui.px(44) : 0);
         int buttonHeight = Math.min(Math.max(dp(48), ui.px(98)), Math.max(1, available / 4));
         for (int i = 0; i < 4; i++) {
@@ -1133,7 +1134,7 @@ public class ProductViewerActivity extends Activity implements TextureView.Surfa
     private void showSettings() {
         if (enrollmentDialog != null) return;
         SharedPreferences stored = getSharedPreferences("viewer_settings", MODE_PRIVATE);
-        MiciUi.Sheet dialog = ui.new Sheet("Pair with sender", "Pair and connect", 1330);
+        MiciUi.Sheet dialog = ui.new Sheet("Connection settings", "Pair and connect", 1330);
         boolean wide = screen.getWidth() >= ui.px(1060);
         LinearLayout identity = ui.column();
         LinearLayout network = ui.column();
@@ -1141,6 +1142,8 @@ public class ProductViewerActivity extends Activity implements TextureView.Surfa
             LinearLayout columns = new LinearLayout(this);
             ui.half(columns, identity);
             ui.half(columns, network);
+            identity.setPadding(0, 0, ui.px(12), 0);
+            network.setPadding(ui.px(12), 0, 0, 0);
             ui.row(dialog.body, columns);
         } else {
             ui.row(dialog.body, identity);
@@ -1187,6 +1190,7 @@ public class ProductViewerActivity extends Activity implements TextureView.Surfa
                 InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_VARIATION_PASSWORD);
         pin.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(9)});
         ui.row(network, pin);
+        ui.row(network, ui.text("On the sender, open Mirror and choose Gen5W enrollment.", 19, MUTED, false));
         TextView pairingStatus = ui.text("", 20, AMBER, false);
         pairingStatus.setGravity(Gravity.CENTER);
         dialog.notice(pairingStatus);
@@ -1200,6 +1204,7 @@ public class ProductViewerActivity extends Activity implements TextureView.Surfa
         dialog.show();
         importEnrollment.setOnClickListener(view -> openEnrollmentFilePicker());
         manualCertificate.setOnClickListener(view -> {
+            certificate.setMinLines(3);
             certificate.setVisibility(View.VISIBLE);
             manualCertificate.setVisibility(View.GONE);
             enrollmentCertificateStatus.setText("Paste the PEM certificate from your sender.");
@@ -1254,6 +1259,7 @@ public class ProductViewerActivity extends Activity implements TextureView.Surfa
                 ProductConnection.endpoint(address, portText);
                 trust = ProductConnection.trustStoreForEnrollment(pem, address);
             } catch (Exception rejected) {
+                pairingStatus.setTextColor(AMBER);
                 pairingStatus.setText(rejected.getMessage() != null && rejected.getMessage().contains("PIN")
                         ? "Enter the eight digits shown in MICI." : "Check the private address and sender certificate.");
                 return;

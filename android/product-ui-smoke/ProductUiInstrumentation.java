@@ -63,6 +63,8 @@ public final class ProductUiInstrumentation extends Instrumentation {
             if (screenshots) {
                 onMain(() -> {
                     require(dialogLabel("Enter certificate manually").performClick());
+                    require(dialogLabel("Pair and connect").performClick());
+                    require(dialogContains("Enter the eight digits shown in MICI."));
                     return null;
                 });
                 capture("pairing", true);

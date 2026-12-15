@@ -39,8 +39,10 @@ class SimultaneousFixtureTests(unittest.TestCase):
                          "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"],
                         input=envelope.config + envelope.payload, check=True, capture_output=True, timeout=10,
                     ).stdout
-                    self.assertEqual(len(decoded), 64 * 48 * 3)
-                    pixel = decoded[(24 * 64 + 32) * 3:(24 * 64 + 32) * 3 + 3]
+                    width, height = (536, 240) if feed == "ui" else (336, 190)
+                    self.assertEqual(len(decoded), width * height * 3)
+                    center = (height // 2 * width + width // 2) * 3
+                    pixel = decoded[center:center + 3]
                     rgb = tuple(pixel)
                     self.assertGreater(rgb[channel], 170, (feed, profile, rgb))
                     self.assertGreater(rgb[channel], max(rgb[(channel + 1) % 3], rgb[(channel + 2) % 3]) + 90,

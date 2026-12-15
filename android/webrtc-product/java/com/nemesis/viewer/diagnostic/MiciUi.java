@@ -136,17 +136,21 @@ final class MiciUi {
     final class Badge extends TextView {
         private final GradientDrawable dot = new GradientDrawable();
         private int tone;
-        Badge(String label) {
+        Badge(String label) { this(label, false); }
+        Badge(String label, boolean compact) {
             super(owner);
-            type(this, 24, WHITE, true);
+            type(this, compact ? 18 : 24, WHITE, true);
             setText(label);
-            setBackground(surface(GLASS, 32, 0));
-            setPadding(px(18), px(9), px(18), px(9));
+            if (!compact) {
+                setBackground(surface(GLASS, 32, 0));
+                setPadding(px(18), px(9), px(18), px(9));
+            }
             setSingleLine(true);
             dot.setShape(GradientDrawable.OVAL);
-            dot.setBounds(0, 0, px(15), px(15));
+            int size = px(compact ? 12 : 15);
+            dot.setBounds(0, 0, size, size);
             setCompoundDrawables(dot, null, null, null);
-            setCompoundDrawablePadding(px(12));
+            setCompoundDrawablePadding(px(compact ? 8 : 12));
             tone(MUTED);
         }
         void tone(int color) {
@@ -276,7 +280,14 @@ final class MiciUi {
             int pad = px(28);
             shell.setPadding(pad, pad, pad, pad);
             shell.setFocusableInTouchMode(true);
-            shell.addView(text(title, 34, WHITE, true));
+            TextView heading = text(title, 34, WHITE, true);
+            if (action != null) {
+                Drawable device = graphic("device_icon");
+                device.setBounds(0, 0, px(40), px(40));
+                heading.setCompoundDrawables(device, null, null, null);
+                heading.setCompoundDrawablePadding(px(16));
+            }
+            shell.addView(heading);
             ScrollView scroll = new ScrollView(owner);
             scroll.addView(body);
             LinearLayout.LayoutParams space = new LinearLayout.LayoutParams(-1, 0, 1);
