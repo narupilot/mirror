@@ -16,7 +16,7 @@ from lan_guest_fixture import build, run
 from lan_fixture import EncodedEnvelope
 from comma.media_contract import PRIMARY, SECONDARY
 
-SCREEN_NAMES = ("pairing", "main-video", "mirroring-off", "disconnected", "settings", "four-panes", "permission-denied")
+SCREEN_NAMES = ("discovery", "pairing", "main-video", "mirroring-off", "disconnected", "settings", "four-panes", "permission-denied")
 
 
 def validate_png(data):
@@ -58,7 +58,7 @@ def run_with_screens(args, stage):
         signal = f"files/screen-{name}"
         if guest.shell(f"run-as {package} sh -c 'test -f {signal}'", check=False)[1]:
             return
-        if name == "pairing":
+        if name in ("discovery", "pairing"):
             source = f"/data/data/{package}/{signal}.png"
         else:
             source = f"{remote}/{name}.png"

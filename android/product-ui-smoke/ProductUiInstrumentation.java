@@ -33,6 +33,20 @@ public final class ProductUiInstrumentation extends Instrumentation {
         super.onCreate(arguments);
         simultaneousMode = arguments != null && "true".equals(arguments.getString("simultaneous"));
         screenshots = simultaneousMode && "true".equals(arguments.getString("screenshots"));
+        Thread.UncaughtExceptionHandler previous = Thread.getDefaultUncaughtExceptionHandler();
+        Thread.setDefaultUncaughtExceptionHandler((thread, failure) -> {
+            Bundle report = new Bundle();
+            StringBuilder frames = new StringBuilder();
+            for (Throwable cause = failure; cause != null && frames.length() < 2048; cause = cause.getCause()) {
+                frames.append(cause.getClass().getSimpleName()).append(" ");
+                for (StackTraceElement frame : cause.getStackTrace()) {
+                    if (frame.getClassName().startsWith("com.nemesis.viewer.")) frames.append(frame).append(" ");
+                }
+            }
+            report.putString("frames", frames.toString());
+            sendStatus(0, report);
+            previous.uncaughtException(thread, failure);
+        });
         start();
     }
 
@@ -46,6 +60,10 @@ public final class ProductUiInstrumentation extends Instrumentation {
             activity = (MainActivity) startActivitySync(new Intent(getTargetContext(), MainActivity.class)
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
             await(() -> activity.hasWindowFocus() || dialogLabel("Pair and connect") != null, 5000);
+            if (screenshots) {
+                await(() -> activity.getWindow().getDecorView().getWidth() > 0, 5000);
+                capture("discovery", true);
+            }
             phase = "automatic discovery and PIN dialog";
             await(() -> dialogLabel("Pair and connect") != null, 20000);
             onMain(() -> {
@@ -315,7 +333,10 @@ public final class ProductUiInstrumentation extends Instrumentation {
         if (localView) {
             onMain(() -> {
                 View root;
-                if ("pairing".equals(name)) {
+                if ("discovery".equals(name)) {
+                    require(state().startsWith("Searching"));
+                    root = activity.getWindow().getDecorView();
+                } else if ("pairing".equals(name)) {
                     require(dialogLabel("Pair and connect") != null);
                     root = dialogRoot("Pair and connect");
                 } else throw new AssertionError("Unknown local screenshot state");
