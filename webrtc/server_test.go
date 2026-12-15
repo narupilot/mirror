@@ -252,6 +252,38 @@ func TestFeedModeRequiresItsExactH264LevelInTheBoundAnswer(t *testing.T) {
 	}
 }
 
+func TestSharedCameraDemandUsesLowestDecoderLimit(t *testing.T) {
+	b := NewBroker()
+	defer b.Close()
+	capable, err := b.subscribe("wide", Primary, nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer capable.Close()
+	limited, err := b.subscribe("wide", Primary, nil, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(want int, low bool) {
+		t.Helper()
+		for _, d := range b.DemandSnapshot() {
+			if d.Feed == "wide" && d.Profile == Primary && d.Subscribers == want && d.Level31Only == low {
+				return
+			}
+		}
+		t.Fatal("camera demand did not reflect active decoder limits")
+	}
+	check(2, true)
+	if err := b.Publish(testIDRAtLevel("wide", Primary, 0x20)); err != nil || len(capable.queue) != 1 || len(limited.queue) != 0 {
+		t.Fatalf("old level reached limited subscriber or blocked capable viewer: %v", err)
+	}
+	if err := b.Publish(testIDRAtLevel("wide", Primary, 0x1f)); err != nil || len(limited.queue) != 1 {
+		t.Fatalf("limited subscriber missed compatible IDR: %v", err)
+	}
+	limited.Close()
+	check(1, false)
+}
+
 func TestRoadPrimaryOfferSelectsLevelByDecoderCapability(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -262,6 +294,7 @@ func TestRoadPrimaryOfferSelectsLevelByDecoderCapability(t *testing.T) {
 	}{
 		{"legacy road primary", requestFeed{ID: "wide", Profile: Primary}, [][3]byte{negotiatedH264ProfileLevelID}, negotiatedH264ProfileLevelID, true},
 		{"capable road primary", requestFeed{ID: "narrow", Profile: Primary}, [][3]byte{negotiatedH264ProfileLevelID, h264ConstrainedBaselineLevel32}, h264ConstrainedBaselineLevel32, true},
+		{"capable driver primary", requestFeed{ID: "driver", Profile: Primary}, [][3]byte{negotiatedH264ProfileLevelID, h264ConstrainedBaselineLevel32}, h264ConstrainedBaselineLevel32, true},
 		{"UI remains level 31", requestFeed{ID: "ui", Profile: Primary}, [][3]byte{negotiatedH264ProfileLevelID, h264ConstrainedBaselineLevel32}, negotiatedH264ProfileLevelID, true},
 		{"secondary remains level 31", requestFeed{ID: "wide", Profile: Secondary}, [][3]byte{negotiatedH264ProfileLevelID, h264ConstrainedBaselineLevel32}, negotiatedH264ProfileLevelID, true},
 		{"UI rejects level-32-only decoder", requestFeed{ID: "ui", Profile: Primary}, [][3]byte{h264ConstrainedBaselineLevel32}, [3]byte{}, false},
@@ -1165,6 +1198,28 @@ func verifyFourCanonicalTracks(t *testing.T, enrolled bool) {
 	driverTrack := tracks["driver"]
 	if _, readErr := readRTPAccessUnit(driverTrack, 150*time.Millisecond); readErr == nil {
 		t.Fatal("driver track sent RTP after revoke")
+	}
+}
+
+func TestRecordFrontFencesActualSendAndQueuedDriverFrames(t *testing.T) {
+	s := NewServer(NewBroker())
+	defer s.Close()
+	allowed := true
+	s.BindDriverPolicy(func() bool { return allowed })
+	token, err := s.GrantDriver("viewer")
+	if err != nil {
+		t.Fatal(err)
+	}
+	allowed = false
+	if s.gate.withValid(token, func() error { t.Fatal("sent after stock disable"); return nil }) == nil {
+		t.Fatal("disabled driver allowed")
+	}
+	s.RefreshDriverPolicy()
+	allowed = true
+	s.RefreshDriverPolicy()
+	current, ok := s.CurrentDriverGrant()
+	if !ok || !s.gate.valid(current) || s.gate.valid(token) {
+		t.Fatal("stale driver epoch reused")
 	}
 }
 

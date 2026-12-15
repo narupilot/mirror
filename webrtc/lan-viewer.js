@@ -1,10 +1,10 @@
 (() => {
   'use strict';
-  const feeds = { ui: 'Comma UI', wide: 'Wide Road', narrow: 'Narrow Road' };
+  const feeds = { ui: 'Comma UI', wide: 'Wide Road', narrow: 'Narrow Road', driver: 'Driver' };
   const $ = id => document.getElementById(id);
   const slots = new Map();
   const pinInput = $('access-code');
-  const primaryFeed = 'ui';
+  let primaryFeed = 'ui';
   let token = '';
   let pairing = null;
   let focus = false;
@@ -14,20 +14,59 @@
   for (const [id, label] of Object.entries(feeds)) {
     const cell = document.createElement('div');
     const video = document.createElement('video');
-    const caption = document.createElement('span');
+    const caption = document.createElement('button');
     const state = document.createElement('span');
     cell.className = id === primaryFeed ? 'feed' : 'feed tile';
+    cell.style.order = String(Object.keys(feeds).indexOf(id));
     video.setAttribute('aria-label', label);
     video.dataset.feed = id;
     video.autoplay = true;
     video.muted = true;
     video.playsInline = true;
+    video.setAttribute('playsinline', '');
+    video.setAttribute('muted', '');
     caption.className = 'label';
+    caption.type = 'button';
     caption.textContent = label;
+    caption.addEventListener('click', () => selectFeed(id));
     state.className = 'empty';
     cell.append(video, state, caption);
     $(id === primaryFeed ? 'stage' : 'tiles').append(cell);
-    slots.set(id, {id, cell, video, state, failures: 0});
+    slots.set(id, {id, cell, video, state, caption, failures: 0});
+  }
+
+  function selectFeed(id) {
+    const slot = slots.get(id);
+    if (!slot) return;
+    if (id === primaryFeed && slot.attempt) {
+      playVideo(slot, slot.attempt);
+      return;
+    }
+    primaryFeed = id;
+    if (slot.cabinPaused) stopAttempt(slot);
+    slot.failures = 0;
+    slot.paused = false;
+    slot.cabinPaused = false;
+    reconcile();
+  }
+
+  function layout() {
+    for (const [id, slot] of slots) {
+      const primary = id === primaryFeed;
+      const parent = $(primary ? 'stage' : 'tiles');
+      if (slot.cell.parentElement !== parent) parent.append(slot.cell);
+      slot.cell.classList.toggle('tile', !primary);
+      slot.caption.setAttribute('aria-pressed', String(primary));
+    }
+    $('stage').setAttribute('aria-label', `${feeds[primaryFeed]} main feed`);
+  }
+
+  function playVideo(slot, attempt) {
+    if (slot.attempt !== attempt || !slot.video.srcObject || !slot.video.play) return;
+    const blocked = () => {
+      if (slot.attempt === attempt && !attempt.hasFrame) status(slot, 'Playback paused · select this feed to play');
+    };
+    try { slot.video.play()?.catch(blocked); } catch { blocked(); }
   }
 
   function status(slot, text, live = false) {
@@ -56,6 +95,8 @@
     pairing = null;
     pending?.abort();
     token = '';
+    primaryFeed = 'ui';
+    $('previews').checked = false;
     pinInput.value = '';
     $('connect').disabled = false;
     $('connect').textContent = 'Pair and connect';
@@ -64,8 +105,10 @@
       stopAttempt(slot);
       slot.failures = 0;
       slot.paused = false;
+      slot.cabinPaused = false;
       status(slot, slot.id === primaryFeed ? 'Not connected' : 'Preview off');
     }
+    layout();
     $('status').textContent = message;
   }
 
@@ -83,10 +126,12 @@
         slot.profile = profile;
         slot.failures = 0;
         slot.paused = false;
+        slot.cabinPaused = false;
       }
       if (!profile) status(slot, id === primaryFeed ? 'Not connected' : 'Preview off');
     }
-    for (const slot of slots.values()) {
+    layout();
+    for (const slot of [slots.get(primaryFeed), ...[...slots.values()].filter(s => s.id !== primaryFeed)]) {
       if (slot.profile && !slot.attempt && !slot.retry && slot.failures < 4) void open(slot);
     }
     if (token) $('status').textContent = slots.get(primaryFeed).state.textContent;
@@ -177,6 +222,28 @@
     }
   }
 
+  // Only the sender's bounded, exact pause response permits a periodic
+  // consent recheck. Other forbidden responses remain terminal.
+  async function cabinSharingPaused(response) {
+    if (!response.body) return false;
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let size = 0;
+    let body = '';
+    try {
+      for (;;) {
+        const {value, done} = await reader.read();
+        if (done) break;
+        size += value.byteLength;
+        if (size > 64) return false;
+        body += decoder.decode(value, {stream: true});
+      }
+      return (body + decoder.decode()).replace(/\r?\n$/, '') === 'cabin sharing paused';
+    } finally {
+      await reader.cancel();
+    }
+  }
+
   function answerBindsFeed(sdp, expectedMid, feed) {
     if (typeof sdp !== 'string' || typeof expectedMid !== 'string' ||
         !Object.hasOwn(feeds, feed)) return false;
@@ -221,7 +288,7 @@
     }
     const attempt = {peer, abort: new AbortController()};
     slot.attempt = attempt;
-    status(slot, 'Connecting…');
+    status(slot, slot.cabinPaused ? 'Driver sharing paused · check sender consent' : 'Connecting…');
     const active = () => slot.attempt === attempt;
     try {
       const rx = peer.addTransceiver('video', {direction: 'recvonly'});
@@ -236,6 +303,7 @@
           return;
         }
         slot.video.srcObject = new MediaStream([event.track]);
+        playVideo(slot, attempt);
         const presented = () => {
           if (!active()) return;
           slot.failures = 0;
@@ -244,7 +312,8 @@
           clearTimeout(attempt.expiry);
           attempt.expiry = setTimeout(() => {
             if (!active()) return;
-            status(slot, 'Feed unavailable · waiting for fresh frames');
+            if (slot.id === 'driver') retry(slot, attempt);
+            else status(slot, 'Feed unavailable · waiting for fresh frames');
           }, freshnessMs);
           attempt.frameCallback = slot.video.requestVideoFrameCallback(presented);
         };
@@ -257,7 +326,8 @@
           status(slot, 'Waiting for video');
           attempt.expiry = setTimeout(() => {
             if (!active()) return;
-            status(slot, 'Feed unavailable · waiting for fresh frames');
+            if (slot.id === 'driver') retry(slot, attempt);
+            else status(slot, 'Feed unavailable · waiting for fresh frames');
           }, freshnessMs);
         } else if (['disconnected', 'failed', 'closed'].includes(peer.connectionState)) {
           retry(slot, attempt);
@@ -269,7 +339,7 @@
       const timeout = setTimeout(() => attempt.abort.abort(), 8000);
       try {
         const response = await fetch('/v1/offer', {
-          method: 'POST', mode: 'same-origin', credentials: 'omit', redirect: 'error',
+          method: 'POST', mode: 'cors', credentials: 'omit', redirect: 'error',
           cache: 'no-store', referrerPolicy: 'no-referrer', signal: attempt.abort.signal,
           headers: {'Content-Type': 'application/json', Authorization: 'Bearer ' + token},
           body: JSON.stringify({offer: peer.localDescription, feeds: [{id: slot.id, profile: slot.profile}]})
@@ -289,12 +359,28 @@
           return;
         }
         if (response.status === 403) {
-          rejectFeedAttempt(slot, attempt, 'Feed access denied · check sender permissions');
+          const paused = slot.id === 'driver' && await cabinSharingPaused(response);
+          if (!active()) return;
+          if (paused) {
+            stopAttempt(slot);
+            slot.cabinPaused = true;
+            status(slot, 'Driver sharing paused · check sender consent');
+            slot.retry = setTimeout(() => {
+              slot.retry = null;
+              if (desiredProfile(slot.id) === slot.profile && slot.profile) void open(slot);
+            }, 5000);
+            return;
+          }
+          slot.cabinPaused = false;
+          rejectFeedAttempt(slot, attempt, slot.id === 'driver'
+            ? 'Driver access denied · check sender permission and consent'
+            : 'Feed access denied · check sender permissions');
           return;
         }
         if (!response.ok) throw new Error('Offer rejected');
         const answer = await readAnswer(response);
         if (active()) {
+          slot.cabinPaused = false;
           if (!answerBindsFeed(answer.sdp, rx.mid, slot.id)) {
             rejectFeedAttempt(slot, attempt, 'Sender feed identity could not be verified');
             return;
@@ -335,17 +421,21 @@
       $('status').textContent = 'Pairing over verified HTTPS…';
       const abort = new AbortController();
       pairing = abort;
+      let receivedResponse = false;
       const timeout = setTimeout(() => abort.abort(), 5000);
       try {
         const response = await fetch('/v1/pair', {
-          method: 'POST', mode: 'same-origin', credentials: 'omit', redirect: 'error',
+          method: 'POST', mode: 'cors', credentials: 'omit', redirect: 'error',
           cache: 'no-store', referrerPolicy: 'no-referrer', signal: abort.signal,
           headers: {'Content-Type': 'application/json'},
           body: JSON.stringify({pin})
         });
+        receivedResponse = true;
         if (pairing !== abort || abort.signal.aborted) return;
-        if (response.status === 401 || response.status === 403) {
+        if (response.status === 401) {
           $('status').textContent = 'PIN expired, already used, or rejected';
+        } else if (response.status === 403) {
+          $('status').textContent = 'Pairing unavailable · check sender approval and HTTPS origin';
         } else if (!response.ok) {
           $('status').textContent = 'Sender pairing is unavailable';
         } else {
@@ -356,7 +446,9 @@
           reconcile();
         }
       } catch {
-        if (pairing === abort) $('status').textContent = 'Pairing failed; verify sender trust and try again';
+        if (pairing === abort) $('status').textContent = abort.signal.aborted
+          ? 'Pairing timed out · try again' : receivedResponse ? 'Invalid sender pairing response'
+            : 'Cannot reach trusted sender · check network and HTTPS certificate';
       } finally {
         clearTimeout(timeout);
         if (pairing === abort) {

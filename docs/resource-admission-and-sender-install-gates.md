@@ -28,9 +28,11 @@ dispatcher does not drop reference-dependent H.264 pictures to manufacture a
 secondary rate. `target_fps` is always accompanied by
 `fps_status: target_not_measured`.
 
-The authenticated LAN browser always requests Comma UI as its primary. Wide
-and Narrow are optional secondary previews and cannot be promoted in the
-web viewer. This does not change native Gen5W feed selection.
+The authenticated LAN browser starts on Comma UI. Selecting a card promotes
+that feed to primary (20 fps target). Live previews request the others at
+5 fps each. Driver requires both device consent and the stock RecordFront
+setting on the managed sender. A Level 3.1-only camera subscriber requests
+1008×570 hardware output for 1344×760 sources, with no software fallback.
 
 Three unique profiles fit the synthetic host-test limit. With two clients whose
 primary feeds differ, their union can contain five `(feed, profile)` pairs.

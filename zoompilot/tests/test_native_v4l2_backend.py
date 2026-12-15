@@ -688,4 +688,15 @@ class NativeProtocolTests(TestCase):
             dispatcher.dispatch_once()
             self.assertEqual(len(Session.instances), 4)
             self.assertEqual(dispatcher.admission_snapshot()["encoder_processes"], 4)
+            # Browser limited to Level 3.1 joins/leaves an existing primary.
+            for seq, limited, size in ((2, False, None), (3, True, (1008, 570)), (4, False, None)):
+                samples["wide"] = MediaInput(
+                    "wide", seq, time.monotonic_ns(), ClockDomain.MONOTONIC_NS, 1344, 760,
+                    bytes(1344 * 760 * 3 // 2), RawLayout(SourceFormat.NV12, 1344, 1344 * 760,
+                                                       orientation="upstream_native"), source_epoch="wide")
+                dispatcher.reconcile({"feeds": [{"id": "wide", "profile": "primary", "subscribers": 1,
+                                                  "level31_only": limited}]})
+                dispatcher.dispatch_once()
+                self.assertEqual(Session.instances[-1].kwargs["output_size"], size)
+                self.assertEqual(dispatcher.admission_snapshot()["encoder_processes"], 1)
             dispatcher.close()

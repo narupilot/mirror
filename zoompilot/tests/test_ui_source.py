@@ -27,11 +27,24 @@ class FakeScreen:
         self.pixels = pixels
         self.copy_count = 0
 
-    def tobytes(self, order="C"):
-        self.copy_count += 1
-        if order != "C":
-            raise AssertionError("UI source only accepts the original contiguous order")
-        return bytes(self.pixels)
+    def __getitem__(self, key):
+        if key != slice(None, None, -1):
+            raise AssertionError("screen rows must be reversed")
+        screen = self
+
+        class ReversedRows:
+            def tobytes(self, order="C"):
+                screen.copy_count += 1
+                if order != "C":
+                    raise AssertionError("expected contiguous output")
+                row_bytes = screen.shape[1] * 4
+                pixels = bytes(screen.pixels)
+                if len(pixels) != row_bytes * screen.shape[0]:
+                    return pixels
+                return b"".join(pixels[i:i + row_bytes] for i in
+                                range((screen.shape[0] - 1) * row_bytes, -1, -row_bytes))
+
+        return ReversedRows()
 
 
 class UiMailboxTests(unittest.TestCase):
@@ -50,13 +63,25 @@ class UiMailboxTests(unittest.TestCase):
         self.assertEqual(frame.payload, b"\x01\x02\x03\xff")
         self.assertEqual((frame.width, frame.height), (1, 1))
 
-    def test_screen_capture_copies_once_and_does_not_transform_or_retain_renderer_buffer(self):
+    def test_screen_capture_copies_once_and_does_not_retain_renderer_buffer(self):
         screen = FakeScreen()
         self.assertTrue(self.mailbox.offer_screen(screen))
         self.assertEqual(screen.copy_count, 1)
         screen.pixels = b"\x00" * 8
         frame = self.mailbox.take_latest()
         self.assertEqual(frame.payload, b"\x01\x02\x03\xff" * 2)
+
+    def test_raylib_screen_rows_are_flipped_but_raw_rgba_is_not(self):
+        # Distinct corners catch horizontal flips and channel swaps as well.
+        bottom_up = bytes((1, 2, 3, 255, 4, 5, 6, 255,
+                           7, 8, 9, 255, 10, 11, 12, 255))
+        top_down = bottom_up[8:] + bottom_up[:8]
+        screen = FakeScreen(width=2, height=2, pixels=bottom_up)
+        self.assertTrue(self.mailbox.offer_screen(screen))
+        self.assertEqual(self.mailbox.take_latest().payload, top_down)
+        self.assertEqual(screen.copy_count, 1)
+        self.assertTrue(self.mailbox.offer_rgba(bottom_up, width=2, height=2))
+        self.assertEqual(self.mailbox.take_latest().payload, bottom_up)
 
     def test_single_slot_replaces_old_frame_with_latest_and_counts_drop(self):
         self.assertTrue(self.mailbox.offer_rgba(b"a" * 4, width=1, height=1))

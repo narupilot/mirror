@@ -68,6 +68,11 @@ class CaptureHookTests(unittest.TestCase):
             shape = (1, 1, 4)
             dtype = "uint8"
 
+            def __getitem__(self, key):
+                if key != slice(None, None, -1):
+                    raise AssertionError("expected screen row reversal")
+                return self
+
             def tobytes(self, order="C"):
                 return b"RGBA"
 
@@ -88,6 +93,11 @@ class CaptureHookTests(unittest.TestCase):
         class Screen:
             shape = (1, 1, 4)
             dtype = "uint8"
+
+            def __getitem__(self, key):
+                if key != slice(None, None, -1):
+                    raise AssertionError("expected screen row reversal")
+                return self
 
             def tobytes(self, order="C"):
                 return b"RGBA"

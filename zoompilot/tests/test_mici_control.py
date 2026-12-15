@@ -366,11 +366,9 @@ class MiciControlTests(unittest.TestCase):
             self.assertEqual(detail._client.actions[-1], ("scope", first, "road", 7, "driver"))
             devices[0]["scope"] = "driver"
             detail._update_state()
-            self.assertEqual(detail._cabin.value, "Approval needed")
-            detail._cabin.callback(True)
-            reapprove = dialogs.pop()
-            reapprove.confirm()
-            self.assertEqual(detail._client.actions[-1], ("scope", first, "driver", 7, "driver"))
+            self.assertEqual(detail._cabin.value, "Paused / RecordFront")
+            detail._cabin.callback(False)
+            self.assertEqual(detail._client.actions[-1], ("scope", first, "driver", 7, "road"))
             detail._client.applied["driver_enabled"] = True
             detail._cabin.callback(False)
             self.assertEqual(detail._client.actions[-1], ("scope", first, "driver", 7, "road"))

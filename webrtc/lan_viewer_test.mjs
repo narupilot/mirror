@@ -9,6 +9,8 @@ class Element {
     this.listeners = {};
     this.value = '';
     this.dataset = {};
+    this.style = {};
+    this.attributes = {};
     const names = new Set();
     this.classList = {
       toggle: (name, show) => show ? names.add(name) : names.delete(name),
@@ -30,11 +32,15 @@ class Element {
     siblings.splice(siblings.indexOf(this), 1);
     this.parentElement = null;
   }
-  setAttribute() {}
+  setAttribute(key, value) { this.attributes[key] = value; }
   addEventListener(event, cb) { this.listeners[event] = cb; }
   click() { this.listeners.click?.(); }
   requestVideoFrameCallback(cb) { this.nextFrame = cb; return 1; }
   cancelVideoFrameCallback() { this.nextFrame = null; }
+  play() {
+    this.playCalls = (this.playCalls || 0) + 1;
+    return this.blockPlayback ? Promise.reject(new Error('autoplay blocked')) : Promise.resolve();
+  }
 }
 
 const ids = ['status', 'access-code', 'connect', 'disconnect', 'previews', 'stage', 'tiles', 'fullscreen'];
@@ -56,7 +62,7 @@ class Peer {
     this.transceiver = {mid: null, receiver: {track}};
     return this.transceiver;
   }
-  async createOffer() { return {type: 'offer', sdp: 'synthetic'}; }
+  async createOffer() { return {type: 'offer', sdp: `synthetic-${peers.indexOf(this)}`}; }
   async setLocalDescription(description) {
     this.localDescription = description;
     this.transceiver.mid = '0';
@@ -82,8 +88,11 @@ class Peer {
 let roadAllowed = true;
 let credentialActive = true;
 let mediaEnabled = true;
+let driverAllowed = false;
+let cabinPaused = false;
 let holdPair = false;
 let pendingPair;
+let pairFailure;
 const offers = [];
 const pairings = [];
 const timers = new Map();
@@ -103,7 +112,8 @@ const context = createContext({
   setTimeout(cb, ms) { timers.set(++timerID, {cb, ms}); return timerID; },
   clearTimeout(id) { timers.delete(id); },
   async fetch(url, options) {
-    assert.equal(options.mode, 'same-origin');
+    assert.equal(options.mode, 'cors');
+    assert.equal(options.referrerPolicy, 'no-referrer');
     assert.equal(options.credentials, 'omit');
     assert.equal(options.redirect, 'error');
     if (url === '/v1/pair') {
@@ -112,6 +122,9 @@ const context = createContext({
       const request = JSON.parse(options.body);
       assert.deepEqual(Object.keys(request), ['pin']);
       pairings.push(request.pin);
+      if (pairFailure === 'network') throw new Error('network');
+      if (pairFailure === 'origin') return {ok: false, status: 403};
+      if (pairFailure === 'invalid') return new Response('{}', {headers: {'Content-Type': 'application/json'}});
       if (holdPair) return new Promise(resolve => { pendingPair = {resolve, signal: options.signal}; });
       if (request.pin !== '0123') return {ok: false, status: 401};
       return new Response(JSON.stringify({schema: 1, device_id: 'A'.repeat(22), credential: token('a')}),
@@ -122,12 +135,15 @@ const context = createContext({
     assert.equal(body.feeds.length, 1);
     assert.equal(options.headers['Content-Type'], 'application/json');
     offers.push(body.feeds[0]);
+    peers[Number(body.offer.sdp.split('-')[1])].feed = body.feeds[0].id;
     if (!credentialActive || options.headers.Authorization !== 'Bearer ' + token('a')) {
       return {ok: false, status: 401};
     }
     if (!mediaEnabled) return {ok: false, status: 423};
     const requestedFeed = body.feeds[0].id;
-    if (!roadAllowed && requestedFeed !== "ui") return {ok: false, status: 403};
+    if ((!roadAllowed && ['wide', 'narrow'].includes(requestedFeed)) ||
+        (requestedFeed === 'driver' && !driverAllowed)) return {ok: false, status: 403};
+    if (requestedFeed === 'driver' && cabinPaused) return new Response('cabin sharing paused\n', {status: 403});
     const answerFeed = answerFeedOverride || requestedFeed;
     const answerMID = answerMIDOverride || '0';
     const answerDirection = answerDirectionOverride || 'sendonly';
@@ -166,15 +182,23 @@ assert.deepEqual(offers.at(-1), {id: 'ui', profile: 'primary'});
 const uiPeer = peers.at(-1);
 assert.equal(uiPeer.answer.type, 'answer');
 assert.notEqual(uiPeer.transceiver.receiver.track.id, 'ui');
-uiPeer.frame(video('ui'));
+video('ui').blockPlayback = true;
+uiPeer.ontrack({transceiver: uiPeer.transceiver, receiver: uiPeer.transceiver.receiver,
+  track: uiPeer.transceiver.receiver.track});
+await settle();
+assert.match(elements.status.textContent, /Playback paused/);
+video('ui').blockPlayback = false;
+cell('ui').children[2].click();
+assert.equal(video('ui').playCalls, 2);
+video('ui').nextFrame();
 assert(cell('ui').classList.contains('live'));
 const permittedUIMedia = video('ui').srcObject;
 roadAllowed = false;
 elements.previews.checked = true;
 elements.previews.listeners.change();
 await settle();
-for (const feed of ['wide', 'narrow']) {
-  assert.match(cell(feed).children[1].textContent, /Feed access denied/);
+for (const feed of ['wide', 'narrow', 'driver']) {
+  assert.match(cell(feed).children[1].textContent, /access denied/i);
   assert.equal(video(feed).srcObject, null);
 }
 assert.equal(video('ui').srcObject, permittedUIMedia);
@@ -186,40 +210,74 @@ assert.equal(offers.length, deniedOfferCount);
 elements.previews.checked = false;
 elements.previews.listeners.change();
 roadAllowed = true;
+driverAllowed = true;
+cabinPaused = true;
 elements.previews.checked = true;
 elements.previews.listeners.change();
 await settle();
-assert.deepEqual(offers.slice(-2), [{id: 'wide', profile: 'secondary'}, {id: 'narrow', profile: 'secondary'}]);
-const wide = peers.at(-2);
-const narrow = peers.at(-1);
+assert.match(cell('driver').children[1].textContent, /sharing paused/);
+assert.equal(video('driver').srcObject, null);
+const peerFor = id => peers.findLast(peer => peer.feed === id && peer.connectionState !== 'closed');
+const wide = peerFor('wide');
+const narrow = peerFor('narrow');
 wide.frame(video('wide'));
 narrow.frame(video('narrow'));
-const uiMedia = video('ui').srcObject;
 const narrowMedia = video('narrow').srcObject;
-const offerCount = offers.length;
-assert.equal(cell('wide').tagName, 'div');
-assert.equal(cell('narrow').tagName, 'div');
-cell('wide').click();
-cell('narrow').click();
+cabinPaused = false;
+tick(5000);
 await settle();
-assert.equal(elements.stage.children[0], cell('ui'));
-assert.equal(video('ui').srcObject, uiMedia);
+let driver = peerFor('driver');
+driver.frame(video('driver'));
+assert(cell('driver').classList.contains('live'));
+const driverMedia = video('driver').srcObject;
+// A switch changes just the old and new profiles. Other feeds keep their tracks.
+cell('wide').children[2].click();
+await settle();
+assert.equal(elements.stage.children[0], cell('wide'));
+assert.equal(cell('wide').children[2].attributes['aria-pressed'], 'true');
+assert.equal(uiPeer.connectionState, 'closed');
+assert.equal(wide.connectionState, 'closed');
+assert.equal(peerFor('wide').feed, 'wide');
+assert.deepEqual(offers.slice(-2), [{id: 'wide', profile: 'primary'}, {id: 'ui', profile: 'secondary'}]);
 assert.equal(video('narrow').srcObject, narrowMedia);
-assert.notEqual(uiPeer.connectionState, 'closed');
-assert.equal(offers.length, offerCount);
-assert(offers.every(offer => offer.profile === (offer.id === 'ui' ? 'primary' : 'secondary')));
+assert.equal(video('driver').srcObject, driverMedia);
+peerFor('wide').frame(video('wide'));
+peerFor('ui').frame(video('ui'));
+// A consent pause clears Driver without disturbing the public tracks, then
+// rechecks at the bounded cadence and resumes only after a fresh answer.
+cabinPaused = true;
 tick(1500);
 assert(!cell('wide').classList.contains('live'));
+assert(!cell('narrow').classList.contains('live'));
+assert.equal(video('driver').srcObject, null);
+video('wide').nextFrame();
 video('ui').nextFrame();
 video('narrow').nextFrame();
-wide.connectionState = 'failed';
-wide.onconnectionstatechange();
 tick(500);
 await settle();
-assert.equal(video('ui').srcObject, uiMedia);
+assert.equal(video('driver').srcObject, null);
+assert.match(cell('driver').children[1].textContent, /sharing paused/);
 assert.equal(video('narrow').srcObject, narrowMedia);
-assert.notEqual(peers.at(-1), wide);
-assert.deepEqual(offers.at(-1), {id: 'wide', profile: 'secondary'});
+cabinPaused = false;
+tick(5000);
+await settle();
+driver = peerFor('driver');
+driver.frame(video('driver'));
+assert(cell('driver').classList.contains('live'));
+// Revocation closes and clears only Driver; generic denial does not poll.
+driverAllowed = false;
+driver.connectionState = 'failed';
+driver.onconnectionstatechange();
+assert.equal(video('driver').srcObject, null);
+tick(500);
+await settle();
+assert.match(cell('driver').children[1].textContent, /Driver access denied/);
+assert.equal(video('narrow').srcObject, narrowMedia);
+assert(cell('wide').classList.contains('live'));
+const deniedAfterRevoke = offers.length;
+tick(5000);
+await settle();
+assert.equal(offers.length, deniedAfterRevoke);
 elements.disconnect.click();
 assert(peers.every(peer => peer.connectionState === 'closed'));
 assert.equal(timers.size, 0);
@@ -284,9 +342,8 @@ assert.equal(timers.size, 0);
 elements.disconnect.click();
 enter('0123');
 await settle();
-assert.equal(cell('driver'), undefined);
-assert.equal(offers.some(offer => offer.id === 'driver'), false);
-assert.equal(offers.some(offer => offer.id === 'driver'), false);
+assert.equal(video('driver').srcObject, null);
+assert.equal(elements.stage.children[0], cell('ui'));
 // Revocation rejects a new offer and clears all locally attached media.
 credentialActive = false;
 elements.previews.checked = true;
@@ -305,6 +362,14 @@ for (const malformed of ['123', '12345', '0123-4567', '１２３４', ' 0123']) 
   assert.match(elements.status.textContent, /four-digit/);
 }
 assert.equal(pairings.length, priorPairings);
+for (const [failure, message] of [['network', /Cannot reach trusted sender/],
+  ['origin', /Pairing unavailable/], ['invalid', /Invalid sender pairing response/]]) {
+  pairFailure = failure;
+  enter('0123');
+  await settle();
+  assert.match(elements.status.textContent, message);
+}
+pairFailure = null;
 
 // A late pairing response must not resurrect a disconnected viewer.
 holdPair = true;

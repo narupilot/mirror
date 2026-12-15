@@ -303,37 +303,41 @@ async function testLANViewer() {
   await evaluate("document.querySelector('#previews').click()");
   await until("window.__lanColor('ui',0) && window.__lanColor('wide',1) && window.__lanColor('narrow',2)",
     'authorized road secondary feeds did not decode');
-  lanPhase('keep UI primary when previews are clicked');
-  await evaluate(`window.__uiTrack = document.querySelector('[data-feed=ui]').srcObject.getVideoTracks()[0];
-    window.__narrowTrack = document.querySelector('[data-feed=narrow]').srcObject.getVideoTracks()[0];
-    window.__offersBeforePreviewClicks = window.__lanOffers.length;
-    for (const tile of document.querySelectorAll('#tiles .feed')) tile.click()`);
-  if (!await evaluate(`document.querySelector('#stage [data-feed=ui]')
-      && !document.querySelector('#tiles button, #tiles [role=button], #tiles [tabindex]')
-      && [...document.querySelectorAll('#tiles video')].map(video => video.dataset.feed).join(',') === 'wide,narrow'
-      && document.querySelector('[data-feed=ui]').srcObject.getVideoTracks()[0] === window.__uiTrack
-      && document.querySelector('[data-feed=narrow]').srcObject.getVideoTracks()[0] === window.__narrowTrack
-      && window.__lanOffers.length === window.__offersBeforePreviewClicks`)) {
-    throw new Error('preview clicks must not change the web primary or reconnect feeds');
+  await until(`window.__lanOffers.some(x => x.feeds?.[0]?.id === 'driver' && x.status === 403)
+      && document.querySelector('[data-feed=driver]').parentElement.querySelector('.empty').textContent.includes('access denied')`,
+    'unapproved Driver was not denied');
+  if (!await evaluate(`!document.querySelector('[data-feed=driver]').srcObject
+      && window.__lanColor('ui',0) && window.__lanColor('wide',1) && window.__lanColor('narrow',2)`)) {
+    throw new Error('Driver denial affected public feeds or retained media');
   }
+  lanPhase('switch primary while preserving unaffected feed');
+  await evaluate(`window.__narrowTrack = document.querySelector('[data-feed=narrow]').srcObject.getVideoTracks()[0];
+    document.querySelector('[data-feed=wide]').parentElement.querySelector('button').click()`);
+  await until(`document.querySelector('#stage [data-feed=wide]') && window.__lanColor('wide',1)
+      && window.__lanColor('ui',0) && window.__lanColor('narrow',2)
+      && window.__lanOffers.some(x => x.feeds?.[0]?.id === 'wide' && x.feeds[0].profile === 'primary' && x.status === 200)`,
+    'wide primary switch did not decode');
+  if (!await evaluate(`document.querySelector('[data-feed=narrow]').srcObject.getVideoTracks()[0] === window.__narrowTrack
+      && window.__narrowTrack.readyState === 'live'`)) throw new Error('switch interrupted narrow');
+  await evaluate("document.querySelector('[data-feed=ui]').parentElement.querySelector('button').click()");
+  await until(`document.querySelector('#stage [data-feed=ui]') && window.__lanColor('ui',0)
+      && window.__lanColor('wide',1) && window.__lanColor('narrow',2)`, 'UI primary restore failed');
   await fs.writeFile(path.join(files, 'pause-wide'), '', {flag: 'wx'});
   try {
     console.log('LAN_BROWSER_PHASE blank stale feed');
     await until(`!window.__lanColor('wide',1) && window.__lanColor('ui',0) && window.__lanColor('narrow',2)
       && document.querySelector('[data-feed=wide]').parentElement.querySelector('.empty').textContent.includes('waiting for fresh frames')`,
-    'stale wide was not covered independently');
+      'stale wide was not covered independently');
   } finally {
     await fs.unlink(path.join(files, 'pause-wide'));
   }
   console.log('LAN_BROWSER_PHASE recover fresh feed');
   await until("window.__lanColor('wide',1) && window.__lanColor('narrow',2)", 'wide fresh-frame recovery failed');
   if (!await evaluate(`window.__lanOffers.every(x => x.sameOrigin && x.feeds.length === 1
-      && ['ui','wide','narrow'].includes(x.feeds[0].id)
-      && x.feeds[0].profile === (x.feeds[0].id === 'ui' ? 'primary' : 'secondary'))
+      && ['ui','wide','narrow','driver'].includes(x.feeds[0].id)
+      && ['primary','secondary'].includes(x.feeds[0].profile))
       && ['ui','wide','narrow'].every(id => window.__lanOffers.some(x => x.feeds[0].id === id && x.status === 200))
-      && window.__lanOffers.length === window.__offersBeforePreviewClicks
-      && window.__mirrorPeers.filter(p => p.connectionState !== 'closed').length === 3
-      && !document.querySelector('[data-feed=driver]')`)) {
+      && window.__mirrorPeers.filter(p => p.connectionState !== 'closed').length === 3`)) {
     throw new Error('LAN session or feed policy mismatch');
   }
   console.log('LAN_BROWSER_PHASE revoke the paired viewer through owner-local MICI');
@@ -454,7 +458,7 @@ try {
             const feed = request.feeds?.[0]?.id;
             peer.__mirrorRequestFeed = ['ui','wide','narrow'].includes(feed) ? feed : 'other';
           }
-          window.__lanOffers.push({status: response.status, sameOrigin: options.mode === 'same-origin',
+          window.__lanOffers.push({status: response.status, sameOrigin: options.mode === 'cors' && new URL(url, location.href).origin === location.origin,
             feeds: request.feeds, peer});
         }
         return response;
