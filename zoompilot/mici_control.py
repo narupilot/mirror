@@ -133,9 +133,10 @@ def _validate_response(value: object) -> dict:
             or bool(code) and not value["pairing_active"]):
         raise ControlError("sender pairing code is invalid")
     feeds = value["feed_ingress"]
-    if not isinstance(feeds, list) or len(feeds) != 3:
+    names = ("ui", "wide", "narrow", "driver") if "driver_enabled" in value else ("ui", "wide", "narrow")
+    if not isinstance(feeds, list) or len(feeds) != len(names):
         raise ControlError("sender feed ingress is invalid")
-    for row, feed in zip(feeds, ("ui", "wide", "narrow")):
+    for row, feed in zip(feeds, names):
         if not isinstance(row, dict) or set(row) != {
             "feed", "primary_ingress_fps", "primary_frame_age_ms",
             "secondary_ingress_fps", "secondary_frame_age_ms",
@@ -353,7 +354,7 @@ class MiciControlClient:
         if action == "issue_pairing" and state.get("pair_code"):
             self._pair_code = state["pair_code"]
             self._pair_expires = self._clock() + state["pair_expires_seconds"]
-        elif action == "revoke_pairing":
+        elif action == "revoke_pairing" or not state.get("pairing_active"):
             self._pair_code = None
         self._error = None if state["ok"] else "Sender rejected request"
 

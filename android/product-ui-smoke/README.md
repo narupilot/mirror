@@ -3,7 +3,8 @@
 The smoke APK compiles the maintained product Activity and its actual receiver,
 decoder, and connection settings. It uses package
 `io.github.dltkddnr04.commamirror.productuismoke` and a disposable v1 signer.
-Its instrumentation fills the shipping dialog controls on the main thread.
+Its instrumentation uses the shipping automatic discovery and PIN keypad on
+the main thread. No address, certificate or credential is entered by the test.
 The API 19 window inspection used to find the dialog is confined to this test.
 
 Use JDK 17, SDK platforms 19 and 35, Build Tools 35.0.0, FFmpeg with libx264, and the audited
@@ -21,12 +22,11 @@ python3 android/product-ui-smoke/run-android.py --serial emulator-5554 \
 
 To retain synthetic screenshots, append `--screenshots NEW_DIRECTORY` to the
 simultaneous command. The directory must not already exist. The smoke waits
-for bounded host acknowledgements at six fixed UI states. Video, four panes,
-disconnection and permission denial are captured with emulator `screencap`.
-Settings and pairing are rendered from the **empty** secure dialog view on a
+for bounded host acknowledgements at seven fixed UI states. Video, four panes,
+settings, mirroring off, disconnection and permission denial use emulator
+`screencap`. Pairing is rendered from the **empty** secure dialog view on a
 Canvas, since Android protects that window from screen capture. No secure-window
-flag is removed, and no populated enrollment dialog is captured. The manual
-workflow uploads only the six validated PNGs after a successful run.
+flag is removed, and no populated PIN dialog is captured.
 
 Use a disposable, already booted root-ADB API 19 x86 emulator with the reference
 QEMU NAT interface for `--legacy-qemu-eth0`. On a guest supporting dummy/veth,
@@ -36,14 +36,17 @@ It accepts only the smoke package and removes the installation and guest
 fixture files on exit. The default run returns `ANDROID_PRODUCT_UI_PASS`,
 `ANDROID_PRODUCT_UI_THREE_FEEDS_PASS`, and `INSTRUMENTATION_CODE: -1`.
 
-The default checks cover first launch, disabled Driver, malformed one-time PIN,
-untrusted sender certificate, wrong PIN, authenticated pairing and decoded
-pixels, the stale cover, reconnect, and switching UI → Wide → Narrow → UI. The
+The default checks cover automatic discovery and first launch, wrong PIN,
+authenticated pairing and decoded pixels, the mirroring-off cover, explicit
+reconnect, the stale cover, reconnect, and switching UI → Wide → Narrow → UI. The
 isolated sender enables media and issues its PIN only through the owner-local
 MICI socket; the synthetic PIN stays in the private temporary fixture and is
-never printed. 최초 UI 재생과 연결 단절을 확인한 뒤 에뮬레이터의 MICI 소켓에서
-유일한 합성 Gen5W 기기의 현재 권한과 리비전을 검사하고 도로 영상만 추가로 허용합니다.
-Driver 권한은 부여하지 않습니다. CMIP 연결은 피드와 프로파일마다 분리합니다.
+never printed. The fixture checks the actual default road scope without
+granting permissions. Driver permission is not granted. CMIP connections
+remain separate per feed and profile. For reference QEMU the fixture first
+checks the exact nonce/version directed UDP broadcast on the guest's NAT
+interface; failure is reported as a discovery routing failure. No response
+is injected into the product.
 
 Each feed is
 an independently generated synthetic H.264 color (UI red, Wide green, Narrow

@@ -90,6 +90,7 @@ class CommaMirrorLayout(MirrorPage):
 class PairPage(MirrorPage):
   def __init__(self):
     super().__init__()
+    self._initial = True
     self._pin = BigButton("pair device", "Unavailable")
     self._pin.set_click_callback(self._pair)
     self._scroller.add_widget(self._pin)
@@ -108,6 +109,10 @@ class PairPage(MirrorPage):
     state = self._state()
     active = state.get("pairing_active") is True
     code = self._client.pair_code if self._client is not None else None
+    if self._initial and state and self._client is not None and not self._client.busy:
+      self._initial = False
+      if not active and state.get("interface") and state.get("bind_address"):
+        self._client.issue_pairing()
     if active and code:
       value = f"{code}  ·  {self._client.pair_expires_seconds}s  ·  cancel"
     elif active:

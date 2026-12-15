@@ -146,6 +146,30 @@ func TestPairingIndependentCredentialsAndLeadingZeroPIN(t *testing.T) {
 	}
 }
 
+func TestDriverScopeDoesNotSurviveSenderRestart(t *testing.T) {
+	registry := newTestDeviceRegistry(t)
+	device, token, err := registry.Pair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := registry.CompareAndSetScope(device.ID, "road", 0, "driver"); err != nil {
+		t.Fatal(err)
+	}
+	reloaded, err := OpenDeviceRegistry(registry.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if id, ok := reloaded.Authenticate(token); !ok || id != device.ID {
+		t.Fatal("restart lost identity")
+	}
+	if reloaded.AllowsFeeds(device.ID, []string{"driver"}) || !reloaded.AllowsFeeds(device.ID, []string{"ui", "wide"}) {
+		t.Fatal("restart revived driver consent or lost road permission")
+	}
+	if got := reloaded.List(); len(got) != 1 || got[0].Scope != "road" || got[0].PolicyRevision != 2 {
+		t.Fatalf("restart did not expose effective scope: %+v", got)
+	}
+}
+
 func TestDeviceRevokeFencesAuthenticationAndRejectsUnsafeRegistry(t *testing.T) {
 	registry := newTestDeviceRegistry(t)
 	device, credential, err := registry.Pair()

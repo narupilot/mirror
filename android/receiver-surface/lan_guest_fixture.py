@@ -245,6 +245,11 @@ def run(args, stage, *, product_ui=False, three_feeds=False, simultaneous_thumbn
             time.sleep(0.15)
         else:
             raise ValueError("Guest HTTPS readiness failed: " + server_path.read_text(errors="replace")[-1000:])
+        if qemu_product:
+            discovery = guest.shell(f"{remote}/mici-fixture -check-qemu-discovery", check=False)
+            if discovery != ("SYNTHETIC_QEMU_DIRECTED_DISCOVERY_PASS", 0):
+                raise ValueError("QEMU directed UDP discovery did not reach the scoped sender")
+            print("SYNTHETIC_QEMU_DIRECTED_DISCOVERY_PASS", flush=True)
         pin_output = guest.shell(f"{remote}/mici-fixture -issue-test-pairing {remote}/private/mici.sock")
         pin_match = re.fullmatch(r"PRODUCT_UI_PAIR_PIN=([0-9]{4})", pin_output)
         if not pin_match:

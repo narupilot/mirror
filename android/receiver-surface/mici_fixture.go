@@ -4,6 +4,9 @@ package main
 
 import (
 	"bufio"
+	"bytes"
+	"crypto/rand"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -61,6 +64,38 @@ func setMedia(path string, enabled bool) bool {
 	return err == nil && response.OK && response.Enabled == enabled
 }
 
+// Mirror the product's one-route directed broadcast on the disposable QEMU
+// NAT interface. No endpoint, credentials or arbitrary addresses are accepted.
+func checkQEMUDiscovery() bool {
+	local := net.IPv4(10, 0, 2, 15)
+	sender := net.IPv4(10, 0, 2, 250)
+	conn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: local})
+	if err != nil {
+		return false
+	}
+	defer conn.Close()
+	for attempt := 0; attempt < 3; attempt++ {
+		request := make([]byte, 21)
+		copy(request, []byte{'C', '5', 'W', 'D', 2})
+		if _, err := rand.Read(request[5:]); err != nil {
+			return false
+		}
+		if err := conn.SetDeadline(time.Now().Add(800 * time.Millisecond)); err != nil {
+			return false
+		}
+		if _, err := conn.WriteToUDP(request, &net.UDPAddr{IP: net.IPv4(10, 0, 2, 255), Port: 8770}); err != nil {
+			return false
+		}
+		var reply [24]byte
+		n, peer, err := conn.ReadFromUDP(reply[:])
+		if err == nil && peer.IP.Equal(sender) && peer.Port == 8770 && n == 23 &&
+			bytes.Equal(reply[:21], request) && binary.BigEndian.Uint16(reply[21:23]) == 8769 {
+			return true
+		}
+	}
+	return false
+}
+
 func issue(clean string) (string, error) {
 	enabled, err := exchange(clean, `{"schema":2,"action":"set_enabled","enabled":true}`)
 	if err != nil || !enabled.OK || !enabled.Enabled {
@@ -83,7 +118,17 @@ func main() {
 	check := flag.String("check-test-road", "", "check the sole synthetic viewer's default road scope")
 	disable := flag.String("disable-test-media", "", "disable media for the isolated fixture")
 	enable := flag.String("enable-test-media", "", "enable media for the isolated fixture")
+	qemuDiscovery := flag.Bool("check-qemu-discovery", false, "check the fixed disposable QEMU directed broadcast")
 	flag.Parse()
+	if *qemuDiscovery {
+		if *path != "" || *check != "" || *disable != "" || *enable != "" || flag.NArg() != 0 ||
+			!checkQEMUDiscovery() {
+			fmt.Fprintln(os.Stderr, "QEMU directed discovery failed")
+			os.Exit(1)
+		}
+		fmt.Println("SYNTHETIC_QEMU_DIRECTED_DISCOVERY_PASS")
+		return
+	}
 	modes := 0
 	for _, value := range []string{*path, *check, *disable, *enable} {
 		if value != "" {

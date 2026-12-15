@@ -345,6 +345,18 @@ func TestLANPairingThenPerDeviceOfferAndRevocation(t *testing.T) {
 	if w.Code != http.StatusUnauthorized {
 		t.Fatalf("revoked offer status %d", w.Code)
 	}
+	// A storage failure is not an invalid PIN and does not leave a reusable PIN.
+	faultPIN, _, err := pairing.Issue()
+	if err != nil {
+		t.Fatal(err)
+	}
+	registry.path = t.TempDir() + "/missing/devices.json"
+	if fault := request("/v1/pair", http.MethodPost, `{"pin":"`+faultPIN+`"}`); fault.Code != http.StatusServiceUnavailable {
+		t.Fatalf("registry fault returned %d", fault.Code)
+	}
+	if consumed := request("/v1/pair", http.MethodPost, `{"pin":"`+faultPIN+`"}`); consumed.Code != http.StatusForbidden {
+		t.Fatalf("failed registry write left PIN reusable: %d", consumed.Code)
+	}
 }
 
 func validBearer(value string) bool {

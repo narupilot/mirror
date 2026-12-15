@@ -12,7 +12,6 @@ import android.os.SystemClock;
 import android.view.TextureView;
 import android.view.View;
 import android.view.ViewGroup;
-import android.widget.Button;
 import android.widget.TextView;
 import com.nemesis.viewer.MainActivity;
 import com.nemesis.viewer.ViewerSession;
@@ -46,7 +45,7 @@ public final class ProductUiInstrumentation extends Instrumentation {
             phase = "first launch";
             activity = (MainActivity) startActivitySync(new Intent(getTargetContext(), MainActivity.class)
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
-            await(activity::hasWindowFocus, 5000);
+            await(() -> activity.hasWindowFocus() || dialogLabel("Pair and connect") != null, 5000);
             phase = "automatic discovery and PIN dialog";
             await(() -> dialogLabel("Pair and connect") != null, 20000);
             onMain(() -> {
@@ -230,18 +229,16 @@ public final class ProductUiInstrumentation extends Instrumentation {
                 phase = "focus regain restores bounded multiview";
                 signal("lan-foreground");
                 await(() -> hasFocus() && "wide".equals(selected()) && simultaneousRgb(), 25000);
-                if (screenshots) {
-                    phase = "driver permission denied";
-                    onMain(() -> { require(feedTile("driver").performClick()); return null; });
-                    await(() -> "driver".equals(selected()) && covered()
-                            && "Driver view requires sender permission and local consent".equals(state()), 12000);
-                    capture("permission-denied", false);
-                }
                 result.putString("stream", "\nANDROID_PRODUCT_UI_THREE_FEEDS_PASS\n"
                         + "ANDROID_PRODUCT_UI_SIMULTANEOUS_THREE_SURFACES_PASS\n");
             } else {
                 result.putString("stream", "\nANDROID_PRODUCT_UI_PASS\nANDROID_PRODUCT_UI_THREE_FEEDS_PASS\n");
             }
+            phase = "driver permission denied";
+            onMain(() -> { require(feedTile("driver").performClick()); return null; });
+            await(() -> "driver".equals(selected()) && covered() && !thumbnails().containsKey("driver")
+                    && "Driver view requires sender permission and local consent".equals(state()), 12000);
+            capture("permission-denied", false);
             status = Activity.RESULT_OK;
         } catch (Exception | AssertionError failure) {
             String summary = "";

@@ -59,7 +59,10 @@ class MiciControlTests(unittest.TestCase):
                       response(pairing_active=True, pair_code="12345678", pair_expires_seconds=60)):
             with self.subTest(value=value), self.assertRaises(mici_control.ControlError):
                 mici_control._validate_response(value)
-        self.assertTrue(mici_control._validate_response(response(driver_enabled=True))["driver_enabled"])
+        managed = feed_ingress() + [dict(feed_ingress()[0], feed="driver")]
+        self.assertTrue(mici_control._validate_response(response(driver_enabled=True, feed_ingress=managed))["driver_enabled"])
+        with self.assertRaises(mici_control.ControlError):
+            mici_control._validate_response(response(driver_enabled=True))
         with self.assertRaises(mici_control.ControlError):
             mici_control._validate_response(response(driver_enabled=1))
         old_age = (1 << 63) - 1
