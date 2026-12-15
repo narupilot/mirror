@@ -305,7 +305,9 @@ class VisionIpcCabinReader:
             if not self._active or self._client is None:
                 return None
             buf = self._client.recv(timeout_ms=0)
-            if buf is None or not self._client.valid:
+            # CameraBuf::sendFrameToVipc sets the frame ID and timestamps
+            # but leaves extra.valid false, including on fresh cabin frames.
+            if buf is None:
                 return None
             # The binding returns unmirrored ring-buffer memory. Copy before
             # returning; CameraView applies its cabin mirror only at draw time.
