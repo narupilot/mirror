@@ -6,6 +6,8 @@ import android.content.Context;
 import android.content.Intent;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
+import android.graphics.Point;
+import android.graphics.Rect;
 import android.graphics.SurfaceTexture;
 import android.os.Bundle;
 import android.os.SystemClock;
@@ -61,8 +63,8 @@ public final class ProductUiInstrumentation extends Instrumentation {
             activity = (MainActivity) startActivitySync(new Intent(getTargetContext(), MainActivity.class)
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
             await(() -> activity.hasWindowFocus() || dialogLabel("Pair and connect") != null, 5000);
+            assertFullscreen("launch", () -> (View) field("screen"));
             if (screenshots) {
-                await(() -> activity.getWindow().getDecorView().getWidth() > 0, 5000);
                 capture("discovery", true);
             }
             phase = "automatic discovery and PIN dialog";
@@ -74,6 +76,12 @@ public final class ProductUiInstrumentation extends Instrumentation {
                 dumpDiagnostics("first-launch");
                 return null;
             });
+            assertFullscreen("pairing", () -> {
+                View decor = dialogRoot("Pair and connect");
+                if (decor == null) return null;
+                ViewGroup content = (ViewGroup) decor.findViewById(android.R.id.content);
+                return content.getChildAt(0);
+            });
             capture("pairing", true);
             phase = "wrong one-time PIN";
             enterPin(fixture.getString("wrong_pairing_pin"));
@@ -83,6 +91,7 @@ public final class ProductUiInstrumentation extends Instrumentation {
             phase = "authenticated playback";
             enterPin(fixture.getString("pairing_pin"));
             await(() -> showingDecodedVideo() && primaryBorder() == MiciUi.GREEN, 18000);
+            assertFullscreen("playback", () -> (View) field("screen"));
             capture("main-video", false);
             onMain(() -> { dumpDiagnostics("ui-live"); return null; });
 
@@ -154,8 +163,12 @@ public final class ProductUiInstrumentation extends Instrumentation {
             phase = "settings and default single view";
             openSettings();
             onMain(() -> { require(dialogLabel("Multiview: Off") != null); return null; });
+            assertFullscreen("settings", () -> (View) field("settings"));
             capture("settings", false);
             closeSettings();
+            phase = "return from settings";
+            await(() -> activity.hasWindowFocus() && showingDecodedVideo(), 18000);
+            assertFullscreen("return", () -> (View) field("screen"));
 
             if (simultaneousMode) {
                 phase = "simultaneous thumbnail enable";
@@ -258,6 +271,7 @@ public final class ProductUiInstrumentation extends Instrumentation {
             await(() -> "driver".equals(selected()) && covered() && !thumbnails().containsKey("driver")
                     && "Driver view requires sender permission and local consent".equals(state()), 12000);
             capture("permission-denied", false);
+            result.putString("stream", result.getString("stream") + "ANDROID_PRODUCT_UI_FULLSCREEN_PASS\n");
             status = Activity.RESULT_OK;
         } catch (Exception | AssertionError failure) {
             String summary = "";
@@ -596,6 +610,30 @@ public final class ProductUiInstrumentation extends Instrumentation {
         } finally {
             bitmap.recycle();
         }
+    }
+
+    // Inspect actual content, including the in-Activity settings backdrop.
+    // A full-sized decor or screenshot can still contain an inset view.
+    private void assertFullscreen(String stage, Callable<View> target) throws Exception {
+        phase = "fullscreen " + stage;
+        await(() -> {
+            View root = target.call();
+            if (root == null || !root.isShown() || root.getWidth() == 0 || root.isLayoutRequested()) return false;
+            Point display = new Point();
+            root.getDisplay().getRealSize(display);
+            int[] origin = new int[2];
+            root.getLocationOnScreen(origin);
+            Rect visible = new Rect();
+            if (!root.getLocalVisibleRect(visible)) return false;
+            Bundle report = new Bundle();
+            report.putString("stream", "\nFULLSCREEN " + stage + " display=" + display.x + "x" + display.y
+                    + " origin=" + origin[0] + "," + origin[1] + " content=" + root.getWidth() + "x" + root.getHeight()
+                    + " visible=" + visible.toShortString() + "\n");
+            sendStatus(0, report);
+            require(origin[0] == 0 && origin[1] == 0 && root.getWidth() == display.x
+                    && root.getHeight() == display.y && visible.equals(new Rect(0, 0, display.x, display.y)));
+            return true;
+        }, 5000);
     }
 
     private void openSettings() throws Exception {

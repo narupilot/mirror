@@ -29,11 +29,15 @@ def manager_descriptor(version="0.2.0.2"):
             "\n[app.0]\nkind=apk\npath=app/CommaMirror.apk\npackage=" + PACKAGE + "\n").encode()
 
 
-def apk_bytes(dex):
+def apk_bytes(dex, corrupt_asset=False):
     output = io.BytesIO()
     with zipfile.ZipFile(output, "w") as archive:
         archive.writestr("AndroidManifest.xml", b"synthetic compiled manifest")
         archive.writestr("classes.dex", dex)
+        archive.writestr("resources.arsc", b"synthetic resource table")
+        for name in preflight.MICI_FILES:
+            data = (preflight.MICI_DIR / name).read_bytes()
+            archive.writestr("assets/mici/" + name, b"changed" if corrupt_asset and name == "settings.png" else data)
         archive.writestr("lib/x86/libcomma_receiver.so", b"synthetic native payload")
         archive.writestr("META-INF/MANIFEST.MF", b"synthetic v1 manifest")
         archive.writestr("META-INF/COMMA.SF", b"synthetic v1 signature file")
@@ -114,6 +118,11 @@ class ProductPackagePreflightTests(unittest.TestCase):
             previous_manager_version=(0, 2, 0, 1), launcher=launcher,
             certificate=ROOT / "android/release-cert-sha256.txt", tools=tools,
             apkanalyzer=tools / "apkanalyzer", abi="x86")
+
+    def test_changed_mici_asset_rejected(self):
+        candidate = apk_bytes(b"Lcom/nemesis/viewer/MainActivity;", corrupt_asset=True)
+        with self.assertRaisesRegex(ValueError, "MICI asset"):
+            preflight.check_product_payload(io.BytesIO(candidate), "x86")
 
     def test_signed_identity_and_nemesis_upgrade_metadata_pass_synthetic_probe(self):
         with tempfile.TemporaryDirectory() as directory:
