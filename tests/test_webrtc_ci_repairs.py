@@ -142,7 +142,7 @@ class WebRtcCiRepairTests(unittest.TestCase):
             "LAN_BROWSER_PHASE pair with valid PIN and receive primary pixels",
             "LAN_BROWSER_PHASE authenticated UI offer accepted",
             "LAN_BROWSER_PHASE receive authorized road thumbnails",
-            "keep UI primary when previews are clicked",
+            "switch primary while preserving unaffected feed",
             "LAN_BROWSER_PHASE blank stale feed",
             "LAN_BROWSER_PHASE recover fresh feed",
             "LAN_BROWSER_PHASE revoke the paired viewer through owner-local MICI",

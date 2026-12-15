@@ -6,8 +6,8 @@ AF_UNIX stream socket. This module does not encode video, use IP networking, or
 include the receiving service; a receiver and parked-device proof are still
 required before this source can be used end to end.
 
-The payload is the renderer's original row order with four uint8 RGBA bytes per
-pixel. No crop, flip, rotation, or color conversion is performed here.
+The raylib CPU screen has bottom-up RGBA rows. Screen snapshots are copied
+top-down for the video encoder; raw RGBA input is already top-down.
 Capture timestamps use the host MONOTONIC_NS domain. They are only compared
 against that same domain locally; do not compare them with BOOTTIME camera or
 driver streams.
@@ -98,8 +98,9 @@ class _FrameMailbox:
                 self._rejected += 1
                 return False
             captured_at_ns = self._clock_ns()
-            tobytes = getattr(screen, "tobytes", None)
-            pixels = tobytes(order="C") if callable(tobytes) else bytes(memoryview(screen).cast("B"))
+            # raylib_nb.cpu.screen() exposes bottom-up rows. The reversed
+            # ndarray is a view; tobytes makes the single owned, top-down copy.
+            pixels = screen[::-1].tobytes(order="C")
             if not isinstance(pixels, bytes) or len(pixels) != byte_count:
                 self._rejected += 1
                 return False

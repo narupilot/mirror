@@ -91,6 +91,7 @@ type Subscription struct {
 	seenEpochs     map[string]struct{}
 	closed         bool // protected by broker.mu
 	grant          DriverGrant
+	level31Only    bool
 	onClose        func()
 	workers        sync.WaitGroup
 	finish         sync.Once
@@ -139,17 +140,17 @@ type Broker struct {
 func NewBroker() *Broker { return &Broker{subs: make(map[string]map[uint64]*Subscription)} }
 
 func (b *Broker) Subscribe(feed string, profile Profile) (*Subscription, error) {
-	return b.subscribe(feed, profile, nil)
+	return b.subscribe(feed, profile, nil, false)
 }
 
 func (b *Broker) SubscribeDriver(profile Profile, grant DriverGrant) (*Subscription, error) {
 	if grant.ID == "" || grant.Epoch == 0 {
 		return nil, errors.New("valid driver grant required")
 	}
-	return b.subscribe("driver", profile, &grant)
+	return b.subscribe("driver", profile, &grant, false)
 }
 
-func (b *Broker) subscribe(feed string, profile Profile, grant *DriverGrant) (*Subscription, error) {
+func (b *Broker) subscribe(feed string, profile Profile, grant *DriverGrant, level31Only bool) (*Subscription, error) {
 	if !validFeed(feed) {
 		return nil, fmt.Errorf("unknown feed %q", feed)
 	}
@@ -159,7 +160,7 @@ func (b *Broker) subscribe(feed string, profile Profile, grant *DriverGrant) (*S
 	if !validProfile(profile) {
 		return nil, errors.New("invalid feed profile")
 	}
-	if feed == "driver" && grant == nil {
+	if feed == "driver" && (grant == nil || grant.ID == "" || grant.Epoch == 0) {
 		return nil, errors.New("driver feed requires an explicit grant")
 	}
 	b.mu.Lock()
@@ -168,7 +169,7 @@ func (b *Broker) subscribe(feed string, profile Profile, grant *DriverGrant) (*S
 		return nil, errors.New("broker closed")
 	}
 	b.next++
-	s := &Subscription{feed: feed, profile: profile, queue: make(chan AccessUnit, QueueCapacity), done: make(chan struct{}), broker: b, id: b.next, seenEpochs: make(map[string]struct{})}
+	s := &Subscription{feed: feed, profile: profile, level31Only: level31Only, queue: make(chan AccessUnit, QueueCapacity), done: make(chan struct{}), broker: b, id: b.next, seenEpochs: make(map[string]struct{})}
 	if grant != nil {
 		s.grant = *grant
 	}
@@ -245,6 +246,13 @@ func (b *Broker) Publish(unit AccessUnit) error {
 	}
 	for _, sub := range b.subs[unit.Feed] {
 		if sub.profile != unit.Profile {
+			continue
+		}
+		// The previous encoder can still publish while a smaller decoder's
+		// demand reaches the dispatcher. Wait for a compatible IDR without
+		// aborting this subscription or interrupting capable viewers.
+		if sub.level31Only && !matchesH264SourceWithinLevel(config, negotiatedH264ProfileLevelID) {
+			sub.resetDecoder()
 			continue
 		}
 		if sub.feed == "driver" && unit.DriverGrant != sub.grant {
@@ -386,6 +394,8 @@ type driverGate struct {
 	mu      sync.RWMutex
 	current DriverGrant
 	active  bool
+	paused  bool
+	allowed func() bool
 }
 
 func (g *driverGate) grant(id string) (DriverGrant, error) {
@@ -408,10 +418,17 @@ func (g *driverGate) grant(id string) (DriverGrant, error) {
 	}
 	g.current = DriverGrant{ID: id, Epoch: g.current.Epoch + 1}
 	g.active = true
+	g.paused = g.allowed != nil && !g.allowed()
 	return g.current, nil
 }
+
+// Device consent survives a stock recording pause, but its media epoch cannot.
+func (g *driverGate) sharingLocked() bool {
+	return g.active && !g.paused && (g.allowed == nil || g.allowed())
+}
+
 func (g *driverGate) validLocked(token DriverGrant) bool {
-	return g.active && token.ID == g.current.ID && token.Epoch == g.current.Epoch
+	return token == g.current && g.sharingLocked()
 }
 func (g *driverGate) valid(token DriverGrant) bool {
 	g.mu.RLock()
@@ -429,7 +446,7 @@ func (g *driverGate) withValid(token DriverGrant, fn func() error) error {
 func (g *driverGate) revoke(token DriverGrant) bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if !g.validLocked(token) {
+	if !g.active || token != g.current {
 		return false
 	}
 	g.active = false
@@ -795,6 +812,46 @@ func (s *Server) requestKeyframe(feed string, profile Profile) {
 
 func (s *Server) GrantDriver(id string) (DriverGrant, error) { return s.gate.grant(id) }
 
+// BindDriverPolicy is installed once before the managed server starts.
+// The stock option only restricts an existing grant. It never creates consent.
+func (s *Server) BindDriverPolicy(allowed func() bool) {
+	s.gate.mu.Lock()
+	defer s.gate.mu.Unlock()
+	if allowed == nil || s.gate.allowed != nil || s.gate.active {
+		panic("invalid driver policy binding")
+	}
+	s.gate.allowed = allowed
+}
+
+// RefreshDriverPolicy retires subscriptions even when the camera is idle.
+// Capture, publish and RTP sends also check the current value synchronously.
+func (s *Server) RefreshDriverPolicy() {
+	g := &s.gate
+	g.mu.Lock()
+	if !g.active || g.allowed == nil {
+		g.mu.Unlock()
+		return
+	}
+	paused := !g.allowed()
+	if g.paused == paused {
+		g.mu.Unlock()
+		return
+	}
+	old := g.current
+	g.paused = paused
+	g.current.Epoch++
+	g.mu.Unlock()
+	s.closeDriverFeeds(old)
+}
+
+func (s *Server) DriverSharing() bool {
+	s.gate.mu.RLock()
+	defer s.gate.mu.RUnlock()
+	return s.gate.sharingLocked()
+}
+
+// CurrentDriverGrant returns local consent, including while paused, so the
+// owner can always withdraw it. Transport checks also require sharingLocked.
 func (s *Server) CurrentDriverGrant() (DriverGrant, bool) {
 	s.gate.mu.RLock()
 	defer s.gate.mu.RUnlock()
@@ -808,6 +865,11 @@ func (s *Server) RevokeDriver(token DriverGrant) bool {
 	if !s.gate.revoke(token) {
 		return false
 	}
+	s.closeDriverFeeds(token)
+	return true
+}
+
+func (s *Server) closeDriverFeeds(token DriverGrant) {
 	s.mu.Lock()
 	sessions := make([]*peerSession, 0, len(s.peers)+len(s.pendingPeers))
 	for _, p := range s.peers {
@@ -820,7 +882,6 @@ func (s *Server) RevokeDriver(token DriverGrant) bool {
 	for _, p := range sessions {
 		p.revokeDriver(token)
 	}
-	return true
 }
 
 func (s *Server) Handler() http.Handler {
@@ -925,6 +986,10 @@ func (s *Server) handleOffer(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			if current, active := s.CurrentDriverGrant(); active {
+				if !s.DriverSharing() {
+					http.Error(w, "cabin sharing paused", http.StatusForbidden)
+					return
+				}
 				grant = &current
 			}
 		}
@@ -997,20 +1062,20 @@ func (s *Server) handleOffer(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	for _, f := range feeds {
-		var sub *Subscription
-		var e error
+		profileLevel := profileLevels[f.ID]
+		var consent *DriverGrant
 		if f.ID == "driver" {
-			sub, e = s.broker.SubscribeDriver(f.Profile, *grant)
-		} else {
-			sub, e = s.broker.Subscribe(f.ID, f.Profile)
+			consent = grant
 		}
+		// Never feed a 1344x760 Level 3.2 SPS to a Level 3.1 browser.
+		limited := f.ID != "ui" && f.Profile == Primary && profileLevel == negotiatedH264ProfileLevelID
+		sub, e := s.broker.subscribe(f.ID, f.Profile, consent, limited)
 		if e != nil {
 			cleanupPrepared()
 			session.Close()
 			http.Error(w, "source unavailable", http.StatusServiceUnavailable)
 			return
 		}
-		profileLevel := profileLevels[f.ID]
 		track, e := newVideoRTPTrack(webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeH264, ClockRate: videoRTPClock, SDPFmtpLine: negotiatedH264SDPFmtpLine(profileLevel)}, f.ID)
 		if e != nil {
 			sub.Close()

@@ -6,6 +6,7 @@ type SubscriberDemand struct {
 	Feed        string  `json:"id"`
 	Profile     Profile `json:"profile"`
 	Subscribers int     `json:"subscribers"`
+	Level31Only bool    `json:"level31_only,omitempty"`
 }
 
 // DemandSnapshot returns a fresh, canonical-order snapshot of subscriptions.
@@ -20,7 +21,7 @@ func (b *Broker) DemandSnapshot() []SubscriberDemand {
 func (s *Server) CaptureDemandSnapshot() ([]SubscriberDemand, *DriverGrant) {
 	s.gate.mu.RLock()
 	defer s.gate.mu.RUnlock()
-	if !s.gate.active {
+	if !s.gate.sharingLocked() {
 		return s.broker.demandSnapshot(&DriverGrant{}), nil
 	}
 	grant := s.gate.current
@@ -34,15 +35,17 @@ func (b *Broker) demandSnapshot(driverGrant *DriverGrant) []SubscriberDemand {
 	for _, feed := range canonicalFeedIDs {
 		for _, profile := range [...]Profile{Primary, Secondary} {
 			count := 0
+			limited := false
 			for _, sub := range b.subs[feed] {
 				if sub.profile != profile || sub.closed {
 					continue
 				}
 				if feed != "driver" || driverGrant == nil || sub.grant == *driverGrant {
 					count++
+					limited = limited || sub.level31Only
 				}
 			}
-			result = append(result, SubscriberDemand{Feed: feed, Profile: profile, Subscribers: count})
+			result = append(result, SubscriberDemand{Feed: feed, Profile: profile, Subscribers: count, Level31Only: limited})
 		}
 	}
 	return result

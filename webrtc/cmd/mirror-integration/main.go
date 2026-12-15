@@ -553,6 +553,19 @@ func integrationHandler(server *webrtcmirror.Server, broker *webrtcmirror.Broker
 	return localOnly(mux)
 }
 
+// Match Params::getBool exactly. Params replaces this file atomically, so
+// never cache an open descriptor or accept a prefix of a malformed value.
+func recordFront(path string) bool {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	var b [2]byte
+	n, err := io.ReadFull(f, b[:])
+	return n == 1 && err == io.ErrUnexpectedEOF && b[0] == '1'
+}
+
 func main() {
 	httpAddress := flag.String("http-listen", "127.0.0.1:8767", "numeric loopback HTTP viewer/signaling address")
 	publisherAddress := flag.String("publisher-listen", "127.0.0.1:8768", "numeric loopback TCP address for CMIP v3 publisher records")
@@ -664,6 +677,16 @@ func main() {
 	admission.pairing = pairing
 	publisher := &cmipPublisher{broker: broker, state: state, performance: performance, admission: admission}
 	if *managed && lan != nil {
+		// Read the stock Params path (Path::params + params_prefix).
+		root, prefix := os.Getenv("PARAMS_ROOT"), os.Getenv("OPENPILOT_PREFIX")
+		if root == "" {
+			root = "/data/params"
+		}
+		if prefix == "" {
+			prefix = "d"
+		}
+		path := filepath.Join(root, prefix, "RecordFront")
+		server.BindDriverPolicy(func() bool { return recordFront(path) })
 		admission.driver = server
 		publisher.driver = server
 	}
@@ -687,10 +710,17 @@ func main() {
 		go func() {
 			ticker := time.NewTicker(time.Second)
 			defer ticker.Stop()
+			policy := time.NewTicker(50 * time.Millisecond)
+			defer policy.Stop()
 			for {
 				select {
 				case <-ctx.Done():
 					return
+				case <-policy.C:
+					// Serialize epoch transitions with device grants and revocations.
+					admission.mu.Lock()
+					server.RefreshDriverPolicy()
+					admission.mu.Unlock()
 				case <-ticker.C:
 					if os.Getppid() != *parentPID {
 						stop()

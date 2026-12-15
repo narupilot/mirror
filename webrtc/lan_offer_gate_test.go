@@ -84,6 +84,24 @@ func TestLANOfferGateBoundaries(t *testing.T) {
 	r.Header.Set("Origin", "https://example.invalid")
 	run(r, http.StatusForbidden)
 	r = makeReq(offer)
+	r.Header.Set("Sec-Fetch-Site", "same-origin")
+	run(r, http.StatusNoContent)
+	r = makeReq(offer)
+	r.Header.Set("Sec-Fetch-Site", "cross-site")
+	run(r, http.StatusForbidden)
+	r = makeReq(offer)
+	r.Header.Set("Origin", "null")
+	r.Header.Set("Sec-Fetch-Site", "same-origin")
+	run(r, http.StatusForbidden)
+	r = makeReq(offer)
+	r.Header.Del("Origin")
+	r.Header.Set("Sec-Fetch-Site", "same-origin")
+	run(r, http.StatusForbidden)
+	r = makeReq(offer)
+	r.Header.Add("Sec-Fetch-Site", "same-origin")
+	r.Header.Add("Sec-Fetch-Site", "same-origin")
+	run(r, http.StatusForbidden)
+	r = makeReq(offer)
 	r.Header.Set("Authorization", "Bearer invalid")
 	run(r, http.StatusUnauthorized)
 	r = makeReq(offer)
@@ -499,10 +517,15 @@ func TestLANDriverRequiresEnrollmentScopeAndCurrentLocalGrant(t *testing.T) {
 	// A deliberately invalid SDP reaches the negotiation check only when both
 	// the registered scope and the owner-local consent are current.
 	post(offer, credential, http.StatusUnsupportedMediaType)
+	// Either profile may be selected for Driver; the same owner and live
+	// consent checks apply before negotiation.
+	primary := strings.Replace(offer, `"secondary"`, `"primary"`, 1)
+	post(primary, credential, http.StatusUnsupportedMediaType)
 	if err := registry.CompareAndSetScope(deviceID, "driver", 1, "road"); err != nil {
 		t.Fatal(err)
 	}
 	post(offer, credential, http.StatusForbidden)
+	post(primary, credential, http.StatusForbidden)
 	if err := registry.CompareAndSetScope(deviceID, "road", 2, "driver"); err != nil {
 		t.Fatal(err)
 	}

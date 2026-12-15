@@ -253,7 +253,7 @@ func (m *mediaAdmission) Status() miciStatus {
 		if m.state.managed {
 			driverEnabled := false
 			if m.driver != nil {
-				_, driverEnabled = m.driver.CurrentDriverGrant()
+				driverEnabled = m.driver.DriverSharing()
 			}
 			status.DriverEnabled = &driverEnabled
 		}

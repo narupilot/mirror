@@ -141,8 +141,9 @@ certificate, correct trust enrollment before opening the viewer.
 
 MICI에서 발급한 120초 유효한 4자리 일회용 PIN으로 등록합니다. 등록 자격 증명은
 현재 페이지 메모리에만 보관되며 연결 해제 또는 페이지 종료 시 삭제됩니다.
-기본 화면은 Comma UI입니다. **Live previews**를 켜면 두 전방 카메라를
-별도의 보조 연결로 요청합니다. 브라우저는 운전자 영상을 요청하지 않습니다.
+기본 화면은 Comma UI입니다. **Live previews**를 켜면 나머지 세 피드를 보조 연결로 요청합니다.
+카드를 선택하면 주 화면(목표 20 FPS)과 보조 화면(각 5 FPS)의 역할이 바뀝니다.
+Dev에서 Driver는 순정 RecordFront와 해당 기기의 cabin cam 동의가 모두 필요합니다.
 권한 거부(403)는 해당 화면에만 적용됩니다.
 
 운전자 CMIP 기록은 로컬 송신기에서만 처리합니다. 운전자 기록에 한해

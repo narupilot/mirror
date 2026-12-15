@@ -196,10 +196,9 @@ class DevicePage(MirrorPage):
     if device is None or self._client is None or self._client.busy:
       return
     scope, revision, device_id = device["scope"], device["policy_revision"], self._id
-    active = self._state().get("driver_enabled")
-    if scope == "driver" and active is True:
+    if scope == "driver":
       self._client.set_device_scope(device_id, scope, revision, "road")
-    elif scope == "road" or (scope == "driver" and active is False):
+    elif scope == "road":
       from openpilot.selfdrive.ui.mici.widgets.dialog import BigConfirmationDialog
       def grant():
         if self._client is not None:
@@ -225,10 +224,10 @@ class DevicePage(MirrorPage):
     device = self._record()
     update_value(self._name, device["label"] if device else "--")
     active = self._state().get("driver_enabled")
-    sharing = bool(device and device["scope"] == "driver" and active is True)
-    self._cabin.set_checked(sharing)
-    update_value(self._cabin, "On" if sharing else "Approval needed" if device and device["scope"] == "driver"
-                          and active is False else "Off" if active is not None else "Unavailable")
+    permitted = bool(device and device["scope"] == "driver")
+    self._cabin.set_checked(permitted)
+    update_value(self._cabin, "Unavailable" if active is None else "Off" if not permitted
+                          else "On" if active else "Paused / RecordFront")
     editable = bool(device and self._client is not None and not self._client.busy)
     self._name.set_enabled(editable)
     self._cabin.set_enabled(editable and type(active) is bool and device["scope"] in ("road", "driver"))

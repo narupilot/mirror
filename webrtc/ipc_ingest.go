@@ -139,7 +139,7 @@ func (s *Server) PublishSourceEnvelope(e SourceEnvelope) error {
 	}
 	s.gate.mu.RLock()
 	defer s.gate.mu.RUnlock()
-	if !s.gate.active || e.DriverGrantEpoch != s.gate.current.Epoch {
+	if !s.gate.sharingLocked() || e.DriverGrantEpoch != s.gate.current.Epoch {
 		return errors.New("driver feed consent expired or missing")
 	}
 	return s.broker.publishEnvelope(e, s.gate.current)

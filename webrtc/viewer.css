@@ -1,7 +1,7 @@
 :root { color-scheme: dark; font: 16px system-ui, sans-serif; background: #090b0e; color: #e4eaf0; }
 * { box-sizing: border-box; }
 html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; }
-.shell { display: flex; flex-direction: column; width: 100%; height: 100dvh; min-height: 240px; }
+.shell { display: flex; flex-direction: column; width: 100%; height: 100%; height: 100dvh; min-height: 240px; }
 .topbar { height: 48px; flex: 0 0 48px; display: flex; align-items: center; gap: 16px; padding: 0 16px; background: #181d24; }
 .topbar strong { font-weight: 600; }
 #status { color: #a3afbe; flex: 1; }
@@ -18,14 +18,14 @@ button:focus-visible { outline: 2px solid #83c8aa; outline-offset: 2px; }
 .feed video { display: block; width: 100%; height: 100%; object-fit: contain; background: #000; }
 .tile { border: 2px solid transparent; padding: 0; border-radius: 0; min-height: 0; }
 .tile.selected { border-color: #83c8aa; }
-.label { position: absolute; left: 8px; bottom: 8px; z-index: 1; background: #090b0ecc; padding: 4px 7px; border-radius: 4px; font-size: 12px; }
+.label { position: absolute; inset: 0; z-index: 1; display: flex; align-items: flex-end; justify-content: flex-start; color: #e4eaf0; background: transparent; text-shadow: 0 1px 3px #000; padding: 8px; border-radius: 0; font-size: 12px; }
 .empty { color: #a3afbe; }
 .fullscreen .tiles { display: none; }
 .fullscreen .layout { grid-template-columns: 64px minmax(0, 1fr); }
 @media (max-width: 700px) { .layout { grid-template-columns: 56px minmax(0, 1fr) minmax(110px, 28vw); } .rail button { width: 44px; } .topbar { height: 40px; flex-basis: 40px; } }
 .lan-controls { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 8px 12px; background: #181d24; }
 .lan-controls input[type="password"] { color: inherit; background: #090b0e; border: 1px solid #536175; border-radius: 4px; padding: 8px; min-height: 40px; }
-.lan-viewer .tiles { grid-template-rows: repeat(2, minmax(0, 1fr)); }
+.lan-viewer .tiles { grid-template-rows: repeat(3, minmax(0, 1fr)); }
 .lan-viewer .feed .empty { position: absolute; inset: 0; display: grid; place-items: center; padding: 8px; background: #090b0e; text-align: center; font-size: 13px; }
 .lan-viewer .feed.live .empty { display: none; }
 .lan-viewer .stage { display: block; }

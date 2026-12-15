@@ -690,6 +690,7 @@ class _ActiveFeed:
     encoders: dict
     epochs: dict
     profile_retry: dict
+    level31_only: bool = False
     raw_signature: tuple | None = None
     last_raw_sequence: int | None = None
     last_source_epoch: str | None = None
@@ -750,6 +751,9 @@ class FeedDispatcher:
         self._consume_bitrate_result()
         self._receiver_feedback = _parse_receiver_feedback(demand)
         requested = _parse_demand(demand)
+        limited = {row["id"] for row in demand["feeds"]
+                   if isinstance(row, dict) and row.get("profile") == "primary"
+                   and row.get("id") in ("wide", "narrow", "driver") and row.get("level31_only") is True}
         requested_keys = {
             (feed_id, profile)
             for feed_id, profiles in requested.items()
@@ -791,6 +795,13 @@ class FeedDispatcher:
             lease_profile = PRIMARY if PRIMARY in profiles else SECONDARY
             current = self.active.get(feed_id)
             if current is not None:
+                if current.level31_only != (feed_id in limited):
+                    current.level31_only = feed_id in limited
+                    if (PRIMARY in profiles and PRIMARY in current.encoders and current.raw_signature
+                            and current.raw_signature[1:3] == (1344, 760) and self.encoder_backend == "native-v4l2"):
+                        self._close_encoder(feed_id, current, PRIMARY)
+                        self.publisher.reset_stream(feed_id, PRIMARY)
+                        current.next_due_ns.pop(PRIMARY, None)
                 removed = set(current.profiles) - set(profiles)
                 added = set(profiles) - set(current.profiles)
                 for profile in removed:
@@ -818,6 +829,7 @@ class FeedDispatcher:
                 self.active[feed_id] = _ActiveFeed(
                     lease=lease,
                     profiles=profiles,
+                    level31_only=feed_id in limited,
                     last_sent={},
                     next_due_ns={},
                     ready_profiles=set(),
@@ -1360,6 +1372,11 @@ class FeedDispatcher:
                                                   if self.encoder_backend == "native-v4l2"
                                                   else (width, height))
                             output_size = secondary_size(*profile_input_size)
+                        elif (state.level31_only and profile == PRIMARY and raw_format == SourceFormat.NV12
+                              and self.encoder_backend == "native-v4l2" and (width, height) == (1344, 760)):
+                            # Largest even exact-aspect 1344:760 mode within Level 3.1.
+                            # The helper must negotiate this hardware resize and verify the SPS.
+                            output_size = (1008, 570)
                         if session is None:
                             timing = ({"completion_clock": self.performance.source_clock(sample.clock_domain)}
                                       if self.performance is not None else {})

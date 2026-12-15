@@ -177,7 +177,13 @@ func (g *LANOfferGate) isRevoked() bool {
 
 func (g *LANOfferGate) sameOrigin(r *http.Request) bool {
 	origins := r.Header.Values("Origin")
-	return len(origins) == 1 && origins[0] == "https://"+g.authority
+	if len(origins) != 1 || origins[0] != "https://"+g.authority {
+		return false
+	}
+	// Fetch Metadata is not sent by every browser or native client. When
+	// present it must agree with the exact Origin, never substitute for it.
+	sites := r.Header.Values("Sec-Fetch-Site")
+	return len(sites) == 0 || len(sites) == 1 && sites[0] == "same-origin"
 }
 
 func (g *LANOfferGate) privateHTTPS(r *http.Request) bool {

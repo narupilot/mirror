@@ -39,6 +39,22 @@ func TestManagedControlAndLocalEndpoints(t *testing.T) {
 		t.Fatal(err)
 	}
 	admission.devices = registry
+	param := filepath.Join(dir, "RecordFront")
+	server.BindDriverPolicy(func() bool { return recordFront(param) })
+	setParam := func(value string) {
+		t.Helper()
+		if err := os.WriteFile(param, []byte(value), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, invalid := range []string{"0", "", "1\n", "true", "11"} {
+		setParam(invalid)
+		if recordFront(param) {
+			t.Fatal("noncanonical RecordFront allowed")
+		}
+	}
+	setParam("1")
+
 	first, _, err := registry.Pair()
 	if err != nil {
 		t.Fatal(err)
@@ -70,17 +86,40 @@ func TestManagedControlAndLocalEndpoints(t *testing.T) {
 	if err := json.Unmarshal(demand.Body.Bytes(), &active); err != nil || active.DriverGrant == nil || !*admission.Status().DriverEnabled {
 		t.Fatalf("local consent was not reflected in demand: %v", err)
 	}
+	old := active.DriverGrant
+	setParam("0")
+	if _, current := server.CaptureDemandSnapshot(); current != nil || *admission.Status().DriverEnabled {
+		t.Fatal("RecordFront off did not immediately block capture")
+	}
+	server.RefreshDriverPolicy()
 	if err := admission.RevokeDevice(first.ID); err != nil {
 		t.Fatal(err)
 	}
 	if _, ok := server.CurrentDriverGrant(); !ok {
 		t.Fatal("revoking one device closed another's grant")
 	}
+	setParam("1")
+	server.RefreshDriverPolicy()
+	if _, current := server.CaptureDemandSnapshot(); current == nil || current.Epoch == old.Epoch || !*admission.Status().DriverEnabled {
+		t.Fatal("resume must use fresh epoch for remaining viewer")
+	}
+	if err := os.Remove(param); err != nil {
+		t.Fatal(err)
+	}
+	server.RefreshDriverPolicy()
+	if *admission.Status().DriverEnabled {
+		t.Fatal("missing RecordFront did not disable sharing")
+	}
 	if err := admission.SetDeviceScope(second.ID, "driver", 1, "road"); err != nil {
 		t.Fatal(err)
 	}
 	if _, ok := server.CurrentDriverGrant(); ok {
 		t.Fatal("last driver permission did not close the grant")
+	}
+	setParam("1")
+	server.RefreshDriverPolicy()
+	if *admission.Status().DriverEnabled {
+		t.Fatal("global change restored withdrawn permission")
 	}
 	if err := admission.SetDeviceScope(second.ID, "road", 2, "driver"); err != nil {
 		t.Fatal(err)

@@ -68,11 +68,11 @@ func supportedH264ProfileLevelID(value [3]byte) bool {
 }
 
 func profileLevelForFeedOffer(feed string, profile Profile, offered [][3]byte) ([3]byte, error) {
-	// A road-primary offer advertises the receiving decoder's capability. The
+	// A camera-primary offer advertises the receiving decoder's capability. The
 	// source is independently constrained by its actual SPS before delivery:
 	// smaller modes may remain Level 3.1, while the sender emits Level 3.2 only
-	// for its exact 1344x760@20 mode. UI, secondary, and Driver remain Level 3.1.
-	roadPrimary := (feed == "wide" || feed == "narrow") && profile == Primary
+	// for its exact 1344x760@20 mode. UI and secondary remain Level 3.1.
+	cameraPrimary := (feed == "wide" || feed == "narrow" || feed == "driver") && profile == Primary
 	has31, has32 := false, false
 	for _, level := range offered {
 		switch level {
@@ -84,7 +84,7 @@ func profileLevelForFeedOffer(feed string, profile Profile, offered [][3]byte) (
 			return [3]byte{}, errors.New("unsupported offered H.264 profile-level-id")
 		}
 	}
-	if roadPrimary && has32 {
+	if cameraPrimary && has32 {
 		return h264ConstrainedBaselineLevel32, nil
 	}
 	if has31 {
