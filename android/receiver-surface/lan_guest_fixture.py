@@ -332,6 +332,8 @@ def run(args, stage, *, product_ui=False, three_feeds=False, simultaneous_thumbn
             output = log.read().decode("utf-8", "replace").replace("\r", "")
         print(output, end="")
         markers = {"INSTRUMENTATION_CODE: -1"}
+        if product_ui:
+            markers.add("ANDROID_PRODUCT_UI_FULLSCREEN_PASS")
         if product_ui and not simultaneous_thumbnails:
             markers.add("ANDROID_PRODUCT_UI_PASS")
         if three_feeds:

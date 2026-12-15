@@ -13,9 +13,9 @@ public final class ProductWindowContractTest {
 
         String theme = new String(Files.readAllBytes(Paths.get(args[0]).resolveSibling("res/values/styles.xml")),
                 StandardCharsets.UTF_8);
-        require(manifest.contains("@style/MirrorWindow") && theme.contains("@android:style/Theme.Holo.NoActionBar")
+        require(manifest.contains("@style/MirrorWindow") && theme.contains("parent=\"@android:style/Theme.Holo.NoActionBar.Fullscreen\"")
                         && theme.contains("android:windowBackground\">@android:color/black"),
-                "product theme must not add an ActionBar above content");
+                "starting window must use the fullscreen Holo theme without an ActionBar");
         require(activity.contains("getWindow().setBackgroundDrawable(new ColorDrawable(Color.BLACK))"),
                 "Activity-owned window background must cover its exposed area in black");
         require(activity.contains("screen.setFitsSystemWindows(false)")

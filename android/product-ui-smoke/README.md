@@ -34,7 +34,12 @@ omit that option. The runner reuses the isolated Pion guest and provisions
 only the temporary PINs in app-private fixture files. The viewer obtains the sender certificate over TLS.
 It accepts only the smoke package and removes the installation and guest
 fixture files on exit. The default run returns `ANDROID_PRODUCT_UI_PASS`,
-`ANDROID_PRODUCT_UI_THREE_FEEDS_PASS`, and `INSTRUMENTATION_CODE: -1`.
+`ANDROID_PRODUCT_UI_THREE_FEEDS_PASS`, `ANDROID_PRODUCT_UI_FULLSCREEN_PASS`, and `INSTRUMENTATION_CODE: -1`.
+
+Both runs compare the on-screen origin, dimensions and visible rectangle of the
+actual content view with the API 19 display at launch, pairing, playback, settings
+and return to playback. The CI emulator has a 1920×720 display. This check cannot
+establish how a Gen5W unit reserves OEM surfaces.
 
 The default checks cover automatic discovery and first launch, wrong PIN,
 authenticated pairing and decoded pixels, the mirroring-off cover, explicit

@@ -6,7 +6,7 @@
 
 정차 상태에서 [Dev 설치 채널](https://github.com/narupilot/narupilot/tree/dev)의 배포 커밋과 [Mirror 패치 버전](https://github.com/narupilot/narupilot/blob/dev-source/docs/patches/mirror.md)을 구분합니다. PR 병합만으로 설치 채널은 갱신되지 않습니다. 배포 보류 시 소스 브랜치를 직접 설치하지 않습니다.
 
-Gen5W 0.2.0-preview.3 (8)과 Dev mirror@1.0.7(4자리 PIN은 1.0.4부터 지원)를 함께 사용합니다. 기존 파일 등록 버전에서 전환할 때는 이전 기기를 devices에서 지운 뒤 다시 페어링하세요.
+Gen5W 0.2.0-preview.4 (9)과 Dev mirror@1.0.8(4자리 PIN은 1.0.4부터 지원)를 함께 사용합니다. 기존 파일 등록 버전에서 전환할 때는 이전 기기를 devices에서 지운 뒤 다시 페어링하세요.
 
 1. 내장 버전에서는 comma four의 manager가 송신기를 시작합니다. 아래 독립 설치기나 ZoomPilot 캡처 패치를 중복 적용하지 않습니다. **Mirror → mirroring**으로 공유를 켜고 두 기기를 동일한 사설 Wi-Fi에 연결합니다.
 2. Gen5W에서 사설 Wi-Fi 송신기를 탐색하고 여러 결과가 있으면 의도한 경로와 송신기를 선택합니다. 탐색 결과는 주소 힌트이며 신뢰를 등록하지 않습니다.
@@ -37,7 +37,7 @@ Gen5W 0.2.0-preview.3 (8)과 Dev mirror@1.0.7(4자리 PIN은 1.0.4부터 지원)
 [APK 서명](signing.md)에 설명된 보호된 서명 워크플로를 사용해 서명된 WebRTC 제품 APK와 NEMESIS Manager/USB 아카이브를 생성합니다. 미서명 Actions 후보는 설치 가능한 업데이트가 아닙니다. 기존 패키지 ID와 서명 인증서를 유지합니다. NEMESIS 설치 및 업데이트 동작은 여전히 정차 상태 Gen5W 검사가 필요합니다.
 
 1. 아카이브 체크섬과 서명 APK 인증서를 문서화된 지문과 비교하여 검증합니다.
-2. preview.3/code 8 후보는 신규 설치 대상으로 검증합니다. 기존 버전과 인증서를 확인하고 복구용 서명 패키지를 확보합니다. Manager의 `comma.mirror.zip` 또는 USB의 바깥쪽 `comma.mirror-usb.zip` 중 하나만 사용합니다. USB는 **바깥 ZIP만 압축 해제**하고 `NEMESIS.data`와 `packages/` 폴더를 USB 루트에 복사합니다. `packages/comma.mirror.zip`은 풀지 않습니다. 상위 폴더로 한 번 더 감싸거나 별도 페어링 파일을 넣지 않습니다. 순정 앱 목록에는 별도로 [작성자 서명된 HMG-API 모듈](../launcher/README.md)이 필요합니다. APK만으로 타일이 등록되지 않습니다. 대상 매핑과 모듈 ID를 확인하고 중복 설치하지 않습니다.
+2. preview.4/code 9 후보는 신규 설치 대상으로 검증합니다. 기존 버전과 인증서를 확인하고 복구용 서명 패키지를 확보합니다. Manager의 `comma.mirror.zip` 또는 USB의 바깥쪽 `comma.mirror-usb.zip` 중 하나만 사용합니다. USB는 **바깥 ZIP만 압축 해제**하고 `NEMESIS.data`와 `packages/` 폴더를 USB 루트에 복사합니다. `packages/comma.mirror.zip`은 풀지 않습니다. 상위 폴더로 한 번 더 감싸거나 별도 페어링 파일을 넣지 않습니다. 순정 앱 목록에는 별도로 [작성자 서명된 HMG-API 모듈](../launcher/README.md)이 필요합니다. APK만으로 타일이 등록되지 않습니다. 대상 매핑과 모듈 ID를 확인하고 중복 설치하지 않습니다.
 3. Gen5W에서 송신기를 탐색해 선택하고 MICI **pair device**에서 발급한 4자리 PIN으로 페어링합니다. 별도의 인증서 파일이나 8자리 PIN은 필요하지 않습니다. 최초 연결은 자체 서명 TLS 리프의 유효기간·서명·서버 용도·IP SAN을 확인해 고정합니다. 최초 신원에는 중간자 공격 위험이 있으므로 신뢰할 수 있는 네트워크에서 대상 송신기를 확인하세요. 인증서 변경 시 명시적으로 다시 페어링합니다. 기기별 권한과 별도 로컬 운전자 동의는 독립적으로 관리합니다.
 4. 정차 상태에서 실제 영상, 화면비 유지, 오래된 프레임 제거 및 순정 경고·후방 카메라 우선순위를 확인합니다.
 5. 제거 시 타일 모듈을 먼저 비활성화·제거하고 적용한 뒤 앱을 제거합니다. 목록에 잔여 항목이 없는지 확인합니다. 복구 시 이전 검증된 서명본을 새로 설치하고 재등록합니다. 설정 이전, 강제 다운그레이드, 버전 간 자동 갱신을 가정하지 않습니다.

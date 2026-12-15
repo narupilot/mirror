@@ -224,7 +224,7 @@ final class MiciUi {
         }
 
         Sheet(String title, String action, int width) {
-            super(owner, android.R.style.Theme_Holo_NoActionBar);
+            super(owner, android.R.style.Theme_Holo_NoActionBar_Fullscreen);
             maxWidth = px(width);
             Window window = getWindow();
             window.addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
