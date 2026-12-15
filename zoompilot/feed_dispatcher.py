@@ -47,7 +47,7 @@ from zoompilot.ui_source import UnixFrameReceiver
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_UI_SOCKET = "/data/5w-comma-mirror/ui.sock"
 MAX_ENCODER_PROCESSES = 3
-MAX_NATIVE_ENCODER_PROCESSES = 1
+MAX_NATIVE_ENCODER_PROCESSES = 4
 RECEIVER_FEEDBACK_SOURCE = "dtls-srtp-rtcp-rr"
 MAX_RECEIVER_FEEDBACK_AGE_MS = 3000
 HIGH_RECEIVER_LOSS_PPM = 50_000
@@ -685,7 +685,7 @@ class _ActiveFeed:
     lease: object
     profiles: dict
     last_sent: dict
-    last_submitted: dict
+    next_due_ns: dict
     ready_profiles: set
     encoders: dict
     epochs: dict
@@ -798,12 +798,12 @@ class FeedDispatcher:
                     self._close_encoder(feed_id, current, profile)
                     current.ready_profiles.discard(profile)
                     current.last_sent.pop(profile, None)
-                    current.last_submitted.pop(profile, None)
+                    current.next_due_ns.pop(profile, None)
                     current.profile_retry.pop(profile, None)
                 for profile in added:
                     current.ready_profiles.discard(profile)
                     current.last_sent.pop(profile, None)
-                    current.last_submitted.pop(profile, None)
+                    current.next_due_ns.pop(profile, None)
                     current.profile_retry.pop(profile, None)
                 current.profiles = profiles
             else:
@@ -819,7 +819,7 @@ class FeedDispatcher:
                     lease=lease,
                     profiles=profiles,
                     last_sent={},
-                    last_submitted={},
+                    next_due_ns={},
                     ready_profiles=set(),
                     epochs={},
                     profile_retry={},
@@ -1091,10 +1091,7 @@ class FeedDispatcher:
                 (primary if profile == PRIMARY else secondary).append(candidate)
 
         if self.encoder_backend == "native-v4l2":
-            # Until the target encoder has been measured, one hardware
-            # session is the admission ceiling. Keep an already-running
-            # demanded primary stable; otherwise use shared demand, then the
-            # fixed canonical order as a deterministic tie break.
+            # Keep running primaries stable, then rank by demand and feed order.
             running = {
                 (feed_id, profile)
                 for feed_id, state in self.active.items()
@@ -1172,9 +1169,6 @@ class FeedDispatcher:
         }
 
     def _encoder_capacity(self) -> int:
-        # Three concurrent FFmpeg processes are synthetic host coverage only;
-        # Qualcomm target concurrency remains one until parked evidence says
-        # otherwise.
         return MAX_NATIVE_ENCODER_PROCESSES if self.encoder_backend == "native-v4l2" else MAX_ENCODER_PROCESSES
 
     def _prune_retiring_encoders(self) -> None:
@@ -1243,7 +1237,7 @@ class FeedDispatcher:
                                 self._close_encoder(feed_id, state, profile)
                                 if callable(reset_stream):
                                     reset_stream(feed_id, profile)
-                            state.last_submitted.clear()
+                            state.next_due_ns.clear()
                             state.raw_signature = signature
                             state.last_raw_sequence = None
                         if sample.sequence == state.last_raw_sequence:
@@ -1318,7 +1312,9 @@ class FeedDispatcher:
                     continue
                 now = time.monotonic()
                 if sample.layout.pixel_format in (SourceFormat.RGBA, SourceFormat.NV12):
-                    if now - state.last_submitted.get(profile, -math.inf) < 1.0 / profile.fps:
+                    now_ns = round(now * 1e9)
+                    due_ns = state.next_due_ns.get(profile, now_ns)
+                    if now_ns < due_ns:
                         continue
                     if now < state.profile_retry.get(profile, 0.0):
                         continue
@@ -1412,7 +1408,12 @@ class FeedDispatcher:
                         self._close_encoder(feed_id, state, profile)
                         self._schedule_profile_retry(feed_id, state, profile, now + 0.5)
                         continue
-                    state.last_submitted[profile] = now
+                    # Keep the cadence through polling jitter. Never build up
+                    # catch-up work after a stall or a missing source frame.
+                    period_ns = 1_000_000_000 // profile.fps
+                    if now_ns - due_ns >= period_ns:
+                        due_ns = now_ns
+                    state.next_due_ns[profile] = max(due_ns, now_ns - round(POLL_INTERVAL_SECONDS * 1e9)) + period_ns
                     continue
                 elif sample.layout.pixel_format == SourceFormat.H264:
                     if not source_epoch or sample.clock_domain not in (ClockDomain.MONOTONIC_NS, ClockDomain.BOOTTIME_NS):

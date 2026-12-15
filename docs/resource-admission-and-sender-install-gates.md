@@ -6,11 +6,11 @@ The dispatcher combines per-client demand by canonical `(feed, profile)` key.
 Identical subscriptions therefore share one capture lease and one encoder
 session. The explicitly synthetic FFmpeg path admits at most three persistent
 encoder processes for host fixtures only. The production native V4L2 path
-admits one encoder session as a software policy, not as a physical hardware
-limit. The [detached comma four benchmark](comma-four-full-resolution-bench-2026-12-10.md)
-measures a different workload on Sunnypilot and does not validate sustained
-UI/Wide/Narrow encoding on the supported ZoomPilot target or raise the product
-ceiling. Admission ranks all requested primary profiles before any secondary
+admits up to four demand-driven sessions. This software budget assumes the
+[detached comma four benchmark](comma-four-full-resolution-bench-2026-12-10.md)
+can extend to a 20 FPS primary plus three 5 FPS previews. Sustained performance
+with stock recording and inference still requires measurement.
+Admission ranks all requested primary profiles before any secondary
 profile, then ranks secondaries by subscriber count and breaks ties in canonical
 `ui, wide, narrow` order. This makes admission independent of demand row order
 and keeps a newly selected primary from losing a slot to a thumbnail.
@@ -39,10 +39,11 @@ secondary demands can fit.
 The secondary with the most subscribers wins, then canonical feed order breaks
 a tie. Other thumbnails are unavailable until demand changes. Time-slicing is
 not used because it would violate the requested 5 FPS profile and repeatedly
-restart reference-dependent encoders. On the production native path, only one
-requested profile can be admitted and the others are logged as
-`capacity_deferred`; the sender does not open extra V4L2 sessions, time-slice,
-or claim 20/5 FPS.
+restart reference-dependent encoders. The native path admits four profiles and defers excess demand.
+NaruPilot Dev prioritizes one profile per distinct feed before alternate
+profiles. Driver requires a current device grant and owner consent. Standalone
+Mirror remains UI/Wide/Narrow only. Each profile tracks its own deadline and
+compensates up to one polling tick of jitter without replaying missed frames.
 
 Each native session has one-slot latest-frame input and output mailboxes. The
 dispatcher reads source adapters nonblocking/conflated and isolates a source or

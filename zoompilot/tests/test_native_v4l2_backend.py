@@ -607,7 +607,7 @@ class NativeProtocolTests(TestCase):
             session.start.assert_called_once_with()
             dispatcher.close()
 
-    def test_native_dispatch_admits_one_hardware_session_and_reports_other_profiles(self):
+    def test_native_dispatch_shares_four_sessions_and_defers_fifth_profile(self):
         samples = {
             "ui": MediaInput(feed_id="ui", sequence=1, captured_at_ns=__import__("time").monotonic_ns(),
                              clock_domain=ClockDomain.MONOTONIC_NS, width=4, height=2,
@@ -671,23 +671,21 @@ class NativeProtocolTests(TestCase):
                 {"id": "ui", "profile": "primary", "subscribers": 1},
                 {"id": "narrow", "profile": "primary", "subscribers": 1},
                 {"id": "narrow", "profile": "secondary", "subscribers": 3},
+                {"id": "wide", "profile": "secondary", "subscribers": 1},
             ]})
             snapshot = dispatcher.admission_snapshot()
             decisions = {(row["feed"], row["profile"]): row["decision"]
                          for row in snapshot["profiles"]}
-            self.assertEqual(snapshot["max_encoder_processes"], 1)
+            self.assertEqual(snapshot["max_encoder_processes"], 4)
             self.assertEqual(snapshot["encoder_processes"], 0)
-            self.assertEqual(decisions["wide", "primary"], "selected")
-            self.assertEqual(decisions["ui", "primary"], "capacity_exhausted")
-            self.assertEqual(decisions["narrow", "primary"], "capacity_exhausted")
-            self.assertEqual(decisions["narrow", "secondary"], "capacity_exhausted")
-            statuses = {(row["feed"], row["profile"]): row["admission_status"]
-                        for row in snapshot["profiles"]}
-            self.assertEqual(statuses["wide", "primary"], "admitted")
-            self.assertEqual(statuses["ui", "primary"], "capacity_deferred")
-            self.assertEqual(statuses["narrow", "primary"], "capacity_deferred")
-            self.assertEqual(statuses["narrow", "secondary"], "capacity_deferred")
+            self.assertEqual(decisions, {
+                ("ui", "primary"): "selected", ("wide", "primary"): "selected",
+                ("narrow", "primary"): "selected", ("narrow", "secondary"): "selected",
+                ("wide", "secondary"): "capacity_exhausted",
+            })
+            self.assertEqual([row["feed"] for row in snapshot["profiles"]
+                              if row["admission_status"] == "capacity_deferred"], ["wide"])
             dispatcher.dispatch_once()
-            self.assertEqual(len(Session.instances), 1)
-            self.assertEqual(dispatcher.admission_snapshot()["encoder_processes"], 1)
+            self.assertEqual(len(Session.instances), 4)
+            self.assertEqual(dispatcher.admission_snapshot()["encoder_processes"], 4)
             dispatcher.close()
