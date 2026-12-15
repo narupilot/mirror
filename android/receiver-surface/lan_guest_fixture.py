@@ -2,6 +2,7 @@
 
 import argparse
 import ipaddress
+import json
 from contextlib import ExitStack
 import os
 from pathlib import Path
@@ -310,7 +311,7 @@ def run(args, stage, *, product_ui=False, three_feeds=False, simultaneous_thumbn
                                 reply = guest.shell(f"{remote}/mici-fixture -grant-test-road {remote}/private/mici.sock")
                                 if reply != "SYNTHETIC_GEN5W_ROAD_GRANTED":
                                     raise ValueError("Synthetic viewer road grant failed")
-                            guest.shell(f"touch {remote}/{control}")
+                            guest.shell(f": > {remote}/{control}")
                         signaled.add(control)
                 time.sleep(0.15)
             log.seek(0)
@@ -326,6 +327,11 @@ def run(args, stage, *, product_ui=False, three_feeds=False, simultaneous_thumbn
         elif not product_ui:
             markers.add(expected)
         if instrumentation.returncode or not markers.issubset(output.splitlines()):
+            # Only print application frame locations; never exception messages or fixture values.
+            if product_ui:
+                frames = guest.shell("logcat -d -s AndroidRuntime:E", check=False)[0]
+                for frame in re.findall(r"at com\.nemesis\.viewer\.[a-zA-Z0-9.$_]+\(\w+\.java:\d+\)", frames)[-12:]:
+                    print(frame)
             raise ValueError("Guest Android instrumentation did not pass")
 
 
