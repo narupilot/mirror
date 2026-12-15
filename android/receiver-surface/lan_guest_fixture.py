@@ -224,7 +224,7 @@ def run(args, stage, *, product_ui=False, three_feeds=False, simultaneous_thumbn
         command(guest.adb + ["push", *map(str, paths), str(lan), remote + "/"], timeout=45)
         guest.shell(f"chmod 700 {remote}/mirror-integration {remote}/guest-publisher {remote}/mici-fixture")
         guest.shell(f"chmod 600 {remote}/lan.json {remote}/comma-fixture.key")
-        if guest.shell(f"{remote}/guest-publisher -preflight") != "GO_GUEST_SOCKET_PASS":
+        if guest.shell(f"{remote}/guest-publisher -preflight -fixture-dir {remote}") != "GO_GUEST_SOCKET_PASS":
             raise ValueError("Go i386 TCP preflight did not report success")
         print("GO_GUEST_SOCKET_PASS", flush=True)
         if qemu_product:

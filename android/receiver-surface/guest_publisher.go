@@ -6,6 +6,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/binary"
+	"encoding/pem"
 	"errors"
 	"flag"
 	"fmt"
@@ -17,7 +18,28 @@ import (
 	"time"
 )
 
-func preflight() error {
+func preflight(directory string) error {
+	// The Android guest can lag the host that minted both test certificates.
+	// Wait for validity on the guest clock, without changing time or TLS checks.
+	if directory != "" {
+		data, err := os.ReadFile(filepath.Join(directory, "comma-fixture.pem"))
+		if err != nil {
+			return err
+		}
+		block, _ := pem.Decode(data)
+		if block == nil {
+			return errors.New("missing test certificate")
+		}
+		cert, err := x509.ParseCertificate(block.Bytes)
+		if err != nil {
+			return err
+		}
+		if delay := time.Until(cert.NotBefore); delay > 6*time.Second {
+			return errors.New("guest clock too far behind certificate validity")
+		} else if delay > 0 {
+			time.Sleep(delay)
+		}
+	}
 	listener, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
 		return err
@@ -207,8 +229,8 @@ func main() {
 	flag.Parse()
 	var err error
 	switch {
-	case *check && !*ready && *directory == "":
-		err = preflight()
+	case *check && !*ready:
+		err = preflight(*directory)
 	case !*check && *ready && *directory != "":
 		err = httpsReady(*directory, *qemuProduct)
 	case !*check && !*ready && *directory != "":
