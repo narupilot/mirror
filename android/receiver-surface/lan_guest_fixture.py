@@ -329,6 +329,9 @@ def run(args, stage, *, product_ui=False, three_feeds=False, simultaneous_thumbn
         if instrumentation.returncode or not markers.issubset(output.splitlines()):
             # Only print application frame locations; never exception messages or fixture values.
             if product_ui:
+                for line in guest.shell("logcat -d -s System.out:I", check=False)[0].splitlines():
+                    if "SMOKE_" in line or "PRODUCT_UI_DIAG" in line:
+                        print(line)
                 frames = guest.shell("logcat -d -s AndroidRuntime:E", check=False)[0]
                 for frame in re.findall(r"at com\.nemesis\.viewer\.[a-zA-Z0-9.$_]+\(\w+\.java:\d+\)", frames)[-12:]:
                     print(frame)

@@ -119,6 +119,11 @@ public final class ViewerSession {
 
     private synchronized void failed(long attempt, Throwable error) {
         if (epoch != attempt) return;
+        for (Throwable e = error; e != null; e = e.getCause()) {
+            System.out.println("SMOKE_FAULT " + e.getClass().getSimpleName() + " " +
+                (e instanceof LanOfferClient.OfferRejectedException ? ((LanOfferClient.OfferRejectedException)e).status : 0));
+            for (StackTraceElement f : e.getStackTrace()) if (f.getClassName().startsWith("com.nemesis.viewer.")) System.out.println("SMOKE_CALL " + f.getFileName() + " " + f.getLineNumber());
+        }
         if (isFeedUnavailable(error)) {
             // Keep this tile covered and retry only this feed with the same
             // bounded backoff used for transport loss. A source/capacity 503
