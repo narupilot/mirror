@@ -25,6 +25,9 @@ MANAGER_APK = "app/CommaMirror.apk"
 USB_PACKAGE = "packages/comma.mirror.zip"
 LAUNCHER_ID = "comma-mirror"
 NEMESIS_ID = "comma.mirror"
+MICI_DIR = Path(__file__).resolve().parents[1] / "android/webrtc-product/assets/mici"
+MICI_FILES = ("Inter-Medium.ttf", "Inter-SemiBold.ttf", "LICENSE-Inter.txt", "LICENSE-openpilot.txt",
+              "NOTICE.txt", "cameras.png", "device_icon.png", "settings.png", "wifi_strength_full.png")
 
 
 def _safe_zip(path, expected_names):
@@ -150,7 +153,8 @@ def check_product_payload(apk, abi):
         if len(names) != len(set(names)):
             raise ValueError("APK contains duplicate entries")
         native_name = f"lib/{abi}/libcomma_receiver.so"
-        base = {"AndroidManifest.xml", "classes.dex", native_name}
+        base = {"AndroidManifest.xml", "classes.dex", "resources.arsc", native_name}
+        base.update("assets/mici/" + name for name in MICI_FILES)
         signature_files = {name for name in names if name.startswith("META-INF/")}
         if (not base <= set(names) or set(names) - base - signature_files
                 or "META-INF/MANIFEST.MF" not in signature_files
@@ -160,6 +164,10 @@ def check_product_payload(apk, abi):
                     name for name in signature_files if re.fullmatch(r"META-INF/[^/]+\.(?:SF|RSA|DSA|EC)", name)
                 }):
             raise ValueError("APK contains unexpected or diagnostic payload files")
+        unique_read(archive, "resources.arsc", 4 * 1024 * 1024)
+        for name in MICI_FILES:
+            if unique_read(archive, "assets/mici/" + name, 4 * 1024 * 1024) != (MICI_DIR / name).read_bytes():
+                raise ValueError("MICI asset differs from product source")
         observed = {name for name in names if name.startswith("lib/")}
         if observed != {native_name}:
             raise ValueError("APK contains a diagnostic, extra ABI or unexpected native library")
