@@ -96,7 +96,7 @@ public final class LanOfferClient {
         if (selectedRoute == null) return;
         Discovery.NetworkRoute current = Discovery.routeForHost(endpoint.getHost(), selectedRoute.interfaceName());
         if (!selectedRoute.sameRoute(current) || !current.containsHost(endpoint.getHost()) ||
-                !localAddress.equals(current.localAddress())) {
+                !localAddress.getHostAddress().equals(current.localAddress())) {
             throw new IOException("Enrolled network route changed; offer was not sent on another interface");
         }
     }
