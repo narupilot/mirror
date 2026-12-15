@@ -13,14 +13,12 @@ import android.view.TextureView;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.Button;
-import android.widget.EditText;
 import android.widget.TextView;
 import com.nemesis.viewer.MainActivity;
 import com.nemesis.viewer.ViewerSession;
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.lang.reflect.Field;
-import java.net.URI;
 import java.util.concurrent.Callable;
 import java.util.concurrent.FutureTask;
 import java.util.Map;
@@ -49,56 +47,44 @@ public final class ProductUiInstrumentation extends Instrumentation {
             activity = (MainActivity) startActivitySync(new Intent(getTargetContext(), MainActivity.class)
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
             await(activity::hasWindowFocus, 5000);
+            phase = "automatic discovery and PIN dialog";
+            await(() -> dialogLabel("Pair and connect") != null, 20000);
             onMain(() -> {
-                require("Enroll sender".equals(state()) && field("textureView") == null);
-                require("ui".equals(selected()) && !Boolean.TRUE.equals(field("driverPreview")));
-                require(activityControl("Enable live road thumbnails").isEnabled() && thumbnails().isEmpty());
+                require(field("textureView") == null && field("config") == null);
+                require("ui".equals(selected()) && !Boolean.TRUE.equals(field("liveThumbnails")));
+                require(thumbnails().isEmpty() && dialogLabel("0") != null && dialogLabel("9") != null);
                 dumpDiagnostics("first-launch");
                 return null;
             });
-
-            phase = "malformed enrollment";
-            openEnrollment();
-            capture("settings", true);
-            if (screenshots) {
-                onMain(() -> {
-                    require(dialogLabel("Enter certificate manually").performClick());
-                    require(dialogLabel("Pair and connect").performClick());
-                    require(dialogContains("Enter the eight digits shown in MICI."));
-                    return null;
-                });
-                capture("pairing", true);
-                closeEnrollment();
-                openEnrollment();
-            }
-            enroll(fixture, fixture.getString("cert"), "123");
-            onMain(() -> {
-                require(dialogContains("Enter the eight digits shown in MICI."));
-                require(field("textureView") == null);
-                return null;
-            });
-
-            phase = "untrusted certificate";
-            enroll(fixture, fixture.getString("unrelated_cert"), fixture.getString("pairing_pin"));
-            await(() -> dialogContains("Pairing failed; verify the sender address and enrolled certificate")
-                    && field("config") == null && !decodedPixels(), 12000);
-
+            capture("pairing", true);
             phase = "wrong one-time PIN";
-            closeEnrollment();
-            openEnrollment();
-            enroll(fixture, fixture.getString("cert"), fixture.getString("wrong_pairing_pin"));
-            await(() -> dialogContains("PIN expired, already used, or rejected")
+            enterPin(fixture.getString("wrong_pairing_pin"));
+            await(() -> dialogContains("PIN rejected or expired")
                     && field("config") == null && !decodedPixels(), 12000);
 
             phase = "authenticated playback";
-            enrollInOpenDialog(fixture, fixture.getString("cert"), fixture.getString("pairing_pin"));
-            await(this::showingDecodedVideo, 18000);
+            enterPin(fixture.getString("pairing_pin"));
+            await(() -> showingDecodedVideo() && primaryBorder() == MiciUi.GREEN, 18000);
             capture("main-video", false);
             onMain(() -> { dumpDiagnostics("ui-live"); return null; });
 
+            phase = "owner disables mirroring";
+            signalAndWait("sharing-off");
+            await(() -> "Mirroring off".equals(state()) && covered()
+                    && primaryBorder() == MiciUi.MUTED, 15000);
+            capture("mirroring-off", false);
+            phase = "owner reenables mirroring and viewer reconnects";
+            signalAndWait("sharing-on");
+            openSettings();
+            onMain(() -> { require(dialogLabel("Connection: Disconnect").performClick()); return null; });
+            openSettings();
+            onMain(() -> { require(dialogLabel("Connection: Connect").performClick()); return null; });
+            await(this::showingDecodedVideo, 18000);
+
             phase = "stale video";
             signal("lan-pause");
-            await(() -> "Reconnecting".equals(state()) && covered(), 10000);
+            await(() -> "Reconnecting".equals(state()) && covered()
+                    && primaryBorder() == MiciUi.RED, 10000);
             capture("disconnected", false);
 
             phase = "authenticated recovery";
@@ -147,15 +133,29 @@ public final class ProductUiInstrumentation extends Instrumentation {
             await(this::showingDecodedVideo, 18000);
             onMain(() -> { require(field("texture") != null && field("texture") != narrowSurface && field("textureView") != null); dumpDiagnostics("ui-frame-restored"); return null; });
 
+            phase = "settings and default single view";
+            openSettings();
+            onMain(() -> { require(dialogLabel("Multiview: Off") != null); return null; });
+            capture("settings", false);
+            closeSettings();
+
             if (simultaneousMode) {
                 phase = "simultaneous thumbnail enable";
+                openSettings();
                 onMain(() -> {
-                    require(activityControl("Enable live road thumbnails").performClick());
-                    require(activityControl("Disable live road thumbnails").isEnabled());
+                    require(dialogLabel("Multiview: Off").performClick());
                     return null;
                 });
                 await(this::simultaneousRgb, 20000);
                 capture("four-panes", false);
+                openSettings();
+                onMain(() -> {
+                    require(dialogLabel("Multiview: On") != null);
+                    require(getTargetContext().getSharedPreferences("viewer_settings", Context.MODE_PRIVATE)
+                            .getBoolean("multiview", false));
+                    return null;
+                });
+                closeSettings();
 
                 phase = "cancel pending promotion without blanking the primary";
                 onMain(() -> {
@@ -204,9 +204,11 @@ public final class ProductUiInstrumentation extends Instrumentation {
                 phase = "single view button releases secondary decoders";
                 Object primaryBeforeToggle = onMain(() -> field("texture"));
                 require(primaryBeforeToggle != null);
+                openSettings();
                 onMain(() -> {
-                    require(activityControl("Disable live road thumbnails").performClick());
-                    require(activityControl("Enable live road thumbnails").isEnabled() && thumbnails().isEmpty());
+                    require(dialogLabel("Multiview: On") != null);
+                    require(dialogLabel("Multiview: On").performClick());
+                    require(thumbnails().isEmpty());
                     return null;
                 });
                 await(() -> "wide".equals(selected()) && showingColor(1)
@@ -214,9 +216,9 @@ public final class ProductUiInstrumentation extends Instrumentation {
                         && leasedFeeds().equals(java.util.Collections.singleton("wide")), 15000);
 
                 phase = "multiview button reinitializes both secondary decoders";
+                openSettings();
                 onMain(() -> {
-                    require(activityControl("Enable live road thumbnails").performClick());
-                    require(activityControl("Disable live road thumbnails").isEnabled());
+                    require(dialogLabel("Multiview: Off").performClick());
                     return null;
                 });
                 await(() -> "wide".equals(selected()) && field("texture") == primaryBeforeToggle
@@ -280,29 +282,46 @@ public final class ProductUiInstrumentation extends Instrumentation {
         }
     }
 
-    // Only empty synthetic enrollment dialogs are drawn. FLAG_SECURE remains
-    // set on the actual window; never render a populated credential field.
-    private void capture(String name, boolean emptyDialog) throws Exception {
+    private void signalAndWait(String name) throws Exception {
+        signal("lan-" + name);
+        java.io.File ack = getTargetContext().getFileStreamPath("lan-" + name + "-ack");
+        long deadline = SystemClock.elapsedRealtime() + 12000;
+        while (!ack.exists() && SystemClock.elapsedRealtime() < deadline) SystemClock.sleep(50);
+        require(ack.exists());
+    }
+
+    private int primaryBorder() throws Exception {
+        Object color = ((View) field("video")).getTag();
+        return color instanceof Integer ? (Integer) color : 0;
+    }
+
+    // Draw the empty PIN dialog without removing FLAG_SECURE. No populated
+    // credential or certificate is ever included in a screenshot.
+    private void capture(String name, boolean localView) throws Exception {
         if (!screenshots) return;
         waitForIdleSync();
         SystemClock.sleep(250); // Allow the compositor to present the asserted UI state.
-        if (!emptyDialog) {
+        if (!localView) {
             onMain(() -> {
                 if ("main-video".equals(name)) require(showingDecodedVideo());
                 else if ("four-panes".equals(name)) require(simultaneousRgb());
                 else if ("disconnected".equals(name)) require("Reconnecting".equals(state()) && covered());
                 else if ("permission-denied".equals(name)) require(covered()
                         && "Driver view requires sender permission and local consent".equals(state()));
+                else if ("settings".equals(name)) require(dialogLabel("Multiview: Off") != null);
+                else if ("mirroring-off".equals(name)) require("Mirroring off".equals(state()) && covered()
+                        && primaryBorder() == MiciUi.MUTED);
                 else throw new AssertionError("Unknown screenshot state");
                 return null;
             });
         }
-        if (emptyDialog) {
+        if (localView) {
             onMain(() -> {
-                require(input("Sender IPv4").length() == 0);
-                require(input("One-time PIN (XXXX-XXXX)").length() == 0);
-                require(input("Sender certificate (PEM)").length() == 0);
-                View root = dialogRoot();
+                View root;
+                if ("pairing".equals(name)) {
+                    require(dialogLabel("Pair and connect") != null);
+                    root = dialogRoot("Pair and connect");
+                } else throw new AssertionError("Unknown local screenshot state");
                 require(root != null && root.getWidth() > 0 && root.getHeight() > 0);
                 Bitmap bitmap = Bitmap.createBitmap(root.getWidth(), root.getHeight(), Bitmap.Config.ARGB_8888);
                 try (java.io.OutputStream out = getTargetContext().openFileOutput("screen-" + name + ".png", Context.MODE_PRIVATE)) {
@@ -560,52 +579,31 @@ public final class ProductUiInstrumentation extends Instrumentation {
         }
     }
 
-    private void openEnrollment() throws Exception {
-        onMain(() -> {
-            require(activityControl("Connection settings").performClick());
-            return null;
-        });
-        await(() -> dialogLabel("Pair and connect") != null, 3000);
-        onMain(() -> {
-            require(input("Sender certificate (PEM)").getVisibility() == View.GONE);
-            require(dialogLabel("Choose local enrollment file") != null);
-            require(dialogLabel("Enter certificate manually") != null);
-            return null;
-        });
+    private void openSettings() throws Exception {
+        onMain(() -> { require(activityControl("Settings").performClick()); return null; });
+        await(() -> dialogLabel("Multiview: Off") != null || dialogLabel("Multiview: On") != null, 3000);
     }
 
-    private void closeEnrollment() throws Exception {
-        onMain(() -> {
-            View cancel = dialogLabel("Cancel");
-            require(cancel != null && cancel.performClick());
-            return null;
-        });
-        await(() -> dialogLabel("Pair and connect") == null, 3000);
+    private void closeSettings() throws Exception {
+        onMain(() -> { require(dialogLabel("Done").performClick()); return null; });
+        await(() -> dialogLabel("Multiview: Off") == null && dialogLabel("Multiview: On") == null, 3000);
     }
 
-    private void enroll(JSONObject fixture, String certificate, String pin) throws Exception {
-        enrollInOpenDialog(fixture, certificate, pin);
-    }
-
-    private void enrollInOpenDialog(JSONObject fixture, String certificate, String pin) throws Exception {
-        URI endpoint = new URI(fixture.getString("endpoint"));
-        String pem = "-----BEGIN CERTIFICATE-----\n" + certificate + "\n-----END CERTIFICATE-----";
+    private void enterPin(String pin) throws Exception {
+        if (!pin.matches("[0-9]{4}")) throw new AssertionError("Invalid synthetic PIN");
         onMain(() -> {
-            EditText certificateField = input("Sender certificate (PEM)");
-            if (certificateField.getVisibility() != View.VISIBLE) {
-                require(dialogLabel("Enter certificate manually").performClick());
+            for (int i = 0; i < pin.length(); i++) {
+                View digit = dialogLabel(pin.substring(i, i + 1));
+                require(digit != null && digit.performClick());
             }
-            input("Sender IPv4").setText(endpoint.getHost());
-            input("HTTPS port").setText(Integer.toString(endpoint.getPort()));
-            input("One-time PIN (XXXX-XXXX)").setText(pin);
-            certificateField.setText(pem);
-            require(dialogLabel("Pair and connect").performClick());
+            View confirm = dialogLabel("Pair and connect");
+            require(confirm != null && confirm.isEnabled() && confirm.performClick());
             return null;
         });
     }
 
     private boolean dialogContains(String expected) throws Exception {
-        View root = dialogRoot();
+        View root = dialogRoot("Pair and connect");
         return root != null && containsText(root, expected);
     }
 
@@ -633,17 +631,14 @@ public final class ProductUiInstrumentation extends Instrumentation {
     }
 
     private View dialogLabel(String label) throws Exception {
-        return find(dialogRoot(), label, Button.class);
+        View inActivity = find(activity.getWindow().getDecorView(), label);
+        if (inActivity != null) return inActivity;
+        View root = dialogRoot(label);
+        return root == null ? null : find(root, label);
     }
 
-    private EditText input(String hint) throws Exception {
-        View view = find(dialogRoot(), hint, EditText.class);
-        require(view != null);
-        return (EditText) view;
-    }
-
-    // API19 test-only window inspection keeps the real dialog callbacks intact.
-    private View dialogRoot() throws Exception {
+    // API19 window inspection is test-only. It does not alter the secure window.
+    private View dialogRoot(String label) throws Exception {
         Class<?> global = Class.forName("android.view.WindowManagerGlobal");
         Object instance = global.getDeclaredMethod("getInstance").invoke(null);
         Field views = global.getDeclaredField("mViews");
@@ -653,26 +648,26 @@ public final class ProductUiInstrumentation extends Instrumentation {
         if (roots instanceof Iterable<?>) {
             for (Object value : (Iterable<?>) roots) {
                 View root = (View) value;
-                if (root != activityRoot && find(root, "Pair and connect", Button.class) != null) return root;
+                if (root != activityRoot && find(root, label) != null) return root;
             }
         } else if (roots instanceof View[]) {
             for (View root : (View[]) roots) {
-                if (root != activityRoot && find(root, "Pair and connect", Button.class) != null) return root;
+                if (root != activityRoot && find(root, label) != null) return root;
             }
         }
         return null;
     }
 
-    private static View find(View root, String label, Class<? extends TextView> type) {
-        if (type.isInstance(root)) {
-            CharSequence text = root instanceof EditText ? ((EditText) root).getHint()
-                    : ((TextView) root).getText();
+    private static View find(View root, String label) {
+        if (root.getVisibility() != View.VISIBLE) return null;
+        if (root instanceof TextView) {
+            CharSequence text = ((TextView) root).getText();
             if (text != null && label.contentEquals(text)) return root;
         }
         if (root instanceof ViewGroup) {
             ViewGroup group = (ViewGroup) root;
             for (int i = 0; i < group.getChildCount(); i++) {
-                View found = find(group.getChildAt(i), label, type);
+                View found = find(group.getChildAt(i), label);
                 if (found != null) return found;
             }
         }

@@ -5,6 +5,8 @@ import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLSocket;
 import javax.net.ssl.SSLSocketFactory;
 import javax.net.ssl.TrustManagerFactory;
+import javax.net.ssl.TrustManager;
+import javax.net.ssl.X509TrustManager;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -15,6 +17,13 @@ import java.net.Proxy;
 import java.net.Socket;
 import java.net.URL;
 import java.security.KeyStore;
+import java.security.MessageDigest;
+import java.security.cert.Certificate;
+import java.security.cert.CertificateException;
+import java.security.cert.X509Certificate;
+import java.util.ArrayList;
+import java.util.Enumeration;
+import java.util.List;
 
 public final class LanOfferClient {
     private static final int MAX_BODY = 256 * 1024;
@@ -53,9 +62,49 @@ public final class LanOfferClient {
                 bind.isAnyLocalAddress()) throw new IllegalArgumentException("Bound local IPv4 required");
         TrustManagerFactory trust = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
         trust.init(enrolledTrust);
+        List<byte[]> pins = new ArrayList<>();
+        Enumeration<String> aliases = enrolledTrust.aliases();
+        while (aliases.hasMoreElements()) {
+            String alias = aliases.nextElement();
+            Certificate certificate = enrolledTrust.getCertificate(alias);
+            if (!enrolledTrust.isCertificateEntry(alias) || !(certificate instanceof X509Certificate) ||
+                    pins.size() >= 16) throw new IllegalArgumentException("Invalid enrolled certificate store");
+            pins.add(certificate.getEncoded());
+        }
+        TrustManager[] managers = trust.getTrustManagers();
+        boolean pinned = false;
+        for (int i = 0; i < managers.length; i++) {
+            if (managers[i] instanceof X509TrustManager) {
+                managers[i] = exactLeafTrust((X509TrustManager) managers[i], pins);
+                pinned = true;
+            }
+        }
+        if (!pinned) throw new IllegalStateException("No X.509 trust manager available");
         SSLContext sslContext = SSLContext.getInstance("TLS");
-        sslContext.init(null, trust.getTrustManagers(), null);
+        sslContext.init(null, managers, null);
         return new BoundTlsSockets(sslContext.getSocketFactory(), bind);
+    }
+
+    // A trust anchor can authorize other leaves. Enrollment authorizes only
+    // the exact observed leaf, in addition to normal TLS and hostname checks.
+    static X509TrustManager exactLeafTrust(final X509TrustManager delegate, final List<byte[]> pins) {
+        return new X509TrustManager() {
+            @Override public X509Certificate[] getAcceptedIssuers() { return delegate.getAcceptedIssuers(); }
+            @Override public void checkClientTrusted(X509Certificate[] chain, String authType)
+                    throws CertificateException { delegate.checkClientTrusted(chain, authType); }
+            @Override public void checkServerTrusted(X509Certificate[] chain, String authType)
+                    throws CertificateException {
+                if (chain == null || chain.length == 0 || chain[0] == null) {
+                    throw new CertificateException("Missing sender certificate");
+                }
+                chain[0].checkValidity();
+                byte[] encoded = chain[0].getEncoded();
+                boolean matches = false;
+                for (byte[] pin : pins) matches |= MessageDigest.isEqual(pin, encoded);
+                if (!matches) throw new CertificateException("Sender certificate pin mismatch");
+                delegate.checkServerTrusted(chain, authType);
+            }
+        };
     }
 
     public byte[] postOffer(String sdp, String feed, String profile) throws IOException {

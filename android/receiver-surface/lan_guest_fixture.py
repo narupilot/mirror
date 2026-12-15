@@ -246,15 +246,18 @@ def run(args, stage, *, product_ui=False, three_feeds=False, simultaneous_thumbn
         else:
             raise ValueError("Guest HTTPS readiness failed: " + server_path.read_text(errors="replace")[-1000:])
         pin_output = guest.shell(f"{remote}/mici-fixture -issue-test-pairing {remote}/private/mici.sock")
-        pin_match = re.fullmatch(r"PRODUCT_UI_PAIR_PIN=([0-9]{4}-[0-9]{4})", pin_output)
+        pin_match = re.fullmatch(r"PRODUCT_UI_PAIR_PIN=([0-9]{4})", pin_output)
         if not pin_match:
             raise ValueError("Isolated Mici pairing fixture did not return one bounded PIN")
         pairing_pin = pin_match.group(1)
-        digits = pairing_pin.replace("-", "")
-        wrong_digits = ("1" if digits[0] != "1" else "2") + digits[1:]
+        wrong_digits = ("1" if pairing_pin[0] != "1" else "2") + pairing_pin[1:]
         enrollment_value = json.loads(enrollment)
         enrollment_value["pairing_pin"] = pairing_pin
-        enrollment_value["wrong_pairing_pin"] = wrong_digits[:4] + "-" + wrong_digits[4:]
+        enrollment_value["wrong_pairing_pin"] = wrong_digits
+        if product_ui:
+            # The real product discovers the endpoint and retrieves TLS identity.
+            # Do not provide a certificate, address or identity to its UI.
+            enrollment_value = {key: enrollment_value[key] for key in ("pairing_pin", "wrong_pairing_pin")}
         enrolled = stage / "enrollment.json"
         fd = os.open(enrolled, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         with os.fdopen(fd, "w", encoding="ascii") as output:
@@ -288,7 +291,7 @@ def run(args, stage, *, product_ui=False, three_feeds=False, simultaneous_thumbn
             cleanup.callback(terminate, instrumentation)
             deadline = time.monotonic() + (190 if simultaneous_thumbnails else (110 if product_ui else 85))
             signaled = set()
-            controls = ("pause", "resume", "pause-ui", "resume-ui", "pause-wide", "resume-wide",
+            controls = ("sharing-off", "sharing-on", "pause", "resume", "pause-ui", "resume-ui", "pause-wide", "resume-wide",
                         "pause-narrow", "resume-narrow", "background", "foreground")
             while instrumentation.poll() is None:
                 if time.monotonic() >= deadline or publisher.poll() is not None or server.poll() is not None:
@@ -298,7 +301,13 @@ def run(args, stage, *, product_ui=False, three_feeds=False, simultaneous_thumbn
                 for control in controls:
                     if control not in signaled and guest.shell(
                             f"run-as {package} sh -c 'test -f files/lan-{control}'", check=False)[1] == 0:
-                        if control == "background":
+                        if control in ("sharing-off", "sharing-on"):
+                            action = "-disable-test-media" if control == "sharing-off" else "-enable-test-media"
+                            reply = guest.shell(f"{remote}/mici-fixture {action} {remote}/private/mici.sock")
+                            if reply != "SYNTHETIC_MEDIA_STATE_CONFIRMED":
+                                raise ValueError("Synthetic media state change failed")
+                            guest.shell(f"run-as {package} sh -c ': > files/lan-{control}-ack'")
+                        elif control == "background":
                             guest.shell("input keyevent KEYCODE_HOME")
                         elif control == "foreground":
                             launched = guest.shell("am start --activity-clear-top --activity-single-top "
@@ -306,11 +315,11 @@ def run(args, stage, *, product_ui=False, three_feeds=False, simultaneous_thumbn
                             if "Starting: Intent" not in launched:
                                 raise ValueError("Could not foreground the existing product UI smoke Activity")
                         else:
-                            if control == "resume" and product_ui and three_feeds:
-                                # Owner-local grant only after the UI-only viewer has decoded and stalled.
-                                reply = guest.shell(f"{remote}/mici-fixture -grant-test-road {remote}/private/mici.sock")
-                                if reply != "SYNTHETIC_GEN5W_ROAD_GRANTED":
-                                    raise ValueError("Synthetic viewer road grant failed")
+                            if control == "resume" and product_ui:
+                                # Check the actual default scope without granting anything.
+                                reply = guest.shell(f"{remote}/mici-fixture -check-test-road {remote}/private/mici.sock")
+                                if reply != "SYNTHETIC_ROAD_SCOPE_CONFIRMED":
+                                    raise ValueError("Synthetic viewer road scope was not confirmed")
                             guest.shell(f": > {remote}/{control}")
                         signaled.add(control)
                 time.sleep(0.15)

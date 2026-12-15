@@ -26,7 +26,7 @@ class ScreenshotTests(unittest.TestCase):
                 runner.validate_png(invalid)
 
     def test_fixed_capture_set(self):
-        self.assertEqual(runner.SCREEN_NAMES, ("settings", "pairing", "main-video", "disconnected",
+        self.assertEqual(runner.SCREEN_NAMES, ("pairing", "main-video", "disconnected", "settings",
                                                "four-panes", "permission-denied"))
 
     def test_capture_acknowledges_only_valid_pngs(self):
@@ -47,7 +47,7 @@ class ScreenshotTests(unittest.TestCase):
             self.assertEqual({p.name for p in out.iterdir()}, {n + ".png" for n in runner.SCREEN_NAMES})
             commands = [call.args[0] for call in guest.shell.call_args_list]
             self.assertEqual(sum("-ack" in cmd for cmd in commands), 6)
-            self.assertEqual(sum("screencap" in cmd for cmd in commands), 4)
+            self.assertEqual(sum("screencap" in cmd for cmd in commands), 5)
 
 
 if __name__ == "__main__":

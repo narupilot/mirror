@@ -5,8 +5,10 @@ jdk_bin="${JAVA_HOME:+$JAVA_HOME/bin/}"
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
 for name in local other; do
+    san=127.0.0.1
+    [ "$name" != other ] || san=127.0.0.2
     "${jdk_bin}keytool" -genkeypair -alias local -keyalg RSA -keysize 2048 \
-        -dname "CN=$name" -ext SAN=IP:127.0.0.1 -validity 1 \
+        -dname "CN=$name" -ext "SAN=IP:$san" -validity 1 \
         -storetype PKCS12 -keystore "$tmp/$name.p12" -storepass fixture
 done
 "${jdk_bin}javac" --release 8 -d "$tmp" \

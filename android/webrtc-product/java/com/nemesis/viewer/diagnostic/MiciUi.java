@@ -4,7 +4,6 @@ import android.app.Activity;
 import android.app.Dialog;
 import android.graphics.*;
 import android.graphics.drawable.*;
-import android.text.InputType;
 import android.util.TypedValue;
 import android.view.*;
 import android.widget.*;
@@ -13,9 +12,9 @@ import android.widget.*;
 final class MiciUi {
     static final int INK = 0xff0d0f11, PANEL = 0xff171a1d, FIELD = 0xff262a2e,
             WHITE = 0xfff6f7f8, MUTED = 0xffb2b7bd, GREEN = 0xff51d88a,
-            ACTIVE = 0xff194631, BORDER = 0xff41464b, AMBER = 0xffffbf67,
+            ACTIVE = 0xff194631, BORDER = 0xff41464b, RED = 0xffff605e, AMBER = 0xffffbf67,
             GLASS = 0xb5090b0e;
-    static final int BACK = 0, CAMERA = 1, GRID = 2, SETTINGS = 3, LOCK = 4, SIGNAL = 5;
+    static final int BACK = 0, SETTINGS = 3, LOCK = 4, SIGNAL = 5;
     private final Activity owner;
     private final Typeface medium, bold;
     private final float scale;
@@ -34,7 +33,7 @@ final class MiciUi {
         return Math.round(48 * owner.getResources().getDisplayMetrics().density);
     }
 
-    private GradientDrawable surface(int color, int radius, int edge) {
+    GradientDrawable surface(int color, int radius, int edge) {
         GradientDrawable d = new GradientDrawable();
         d.setColor(color);
         d.setCornerRadius(px(radius));
@@ -78,27 +77,17 @@ final class MiciUi {
         return b;
     }
 
-    EditText field(String hint, int inputType) {
-        EditText e = new EditText(owner);
-        e.setBackground(control(false, true));
-        type(e, 23, WHITE, false);
-        e.setHintTextColor(MUTED);
-        e.setHint(hint);
-        e.setContentDescription(hint);
-        e.setInputType(inputType);
-        e.setTypeface(medium);
-        if ((inputType & InputType.TYPE_TEXT_FLAG_MULTI_LINE) == 0) e.setSingleLine(true);
-        else e.setMaxLines(4);
-        e.setSaveEnabled(false);
-        e.setMinHeight(Math.max(px(66), touchMin()));
-        e.setPadding(px(18), px(10), px(18), px(10));
-        return e;
+    void border(FrameLayout tile, int color) {
+        if (Integer.valueOf(color).equals(tile.getTag())) return;
+        tile.setTag(color);
+        tile.invalidate();
     }
 
     // Draw only four corner wedges and a hairline over the original TextureView.
     FrameLayout card(boolean primary) {
         FrameLayout card = new FrameLayout(owner);
-        card.setBackgroundColor(INK);
+        card.setBackgroundColor(Color.BLACK);
+        card.setTag(MUTED);
         card.setForeground(new Drawable() {
             final Path corners = new Path();
             final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -122,8 +111,8 @@ final class MiciUi {
                 p.setColor(Color.BLACK);
                 c.drawPath(corners, p);
                 p.setStyle(Paint.Style.STROKE);
-                p.setStrokeWidth(Math.max(1, px(2)));
-                p.setColor(primary ? 0x668795a3 : card.isPressed() || card.isFocused() ? GREEN : 0x55aab2bc);
+                p.setStrokeWidth(Math.max(1, px(3)));
+                p.setColor((Integer) card.getTag());
                 c.drawRoundRect(inset, radius, radius, p);
             }
             @Override public int getOpacity() { return PixelFormat.TRANSLUCENT; }
@@ -134,30 +123,13 @@ final class MiciUi {
     }
 
     final class Badge extends TextView {
-        private final GradientDrawable dot = new GradientDrawable();
-        private int tone;
-        Badge(String label) { this(label, false); }
-        Badge(String label, boolean compact) {
+        Badge(String label) {
             super(owner);
-            type(this, compact ? 18 : 24, WHITE, true);
+            type(this, 24, WHITE, true);
             setText(label);
-            if (!compact) {
-                setBackground(surface(GLASS, 32, 0));
-                setPadding(px(18), px(9), px(18), px(9));
-            }
+            setBackground(surface(GLASS, 32, 0));
+            setPadding(px(18), px(9), px(18), px(9));
             setSingleLine(true);
-            dot.setShape(GradientDrawable.OVAL);
-            int size = px(compact ? 12 : 15);
-            dot.setBounds(0, 0, size, size);
-            setCompoundDrawables(dot, null, null, null);
-            setCompoundDrawablePadding(px(compact ? 8 : 12));
-            tone(MUTED);
-        }
-        void tone(int color) {
-            if (tone == color) return;
-            tone = color;
-            dot.setColor(color);
-            invalidate();
         }
     }
 
@@ -182,7 +154,6 @@ final class MiciUi {
             final Drawable glyph = id == SETTINGS ? graphic("settings")
                     : id == LOCK ? graphic("cameras") : id == SIGNAL ? graphic("wifi_strength_full") : null;
             final Paint pen = new Paint(Paint.ANTI_ALIAS_FLAG);
-            final RectF rect = new RectF();
             @Override protected void onDraw(Canvas c) {
                 float unit = Math.min(getWidth(), getHeight()) / 84f;
                 c.save();
@@ -205,24 +176,8 @@ final class MiciUi {
                         c.drawLine(-16, 0, -2, -14, pen);
                         c.drawLine(-16, 0, -2, 14, pen);
                         break;
-                    case CAMERA:
-                        box(c, -21, -14, 9, 14);
-                        c.drawLine(9, -5, 21, -12, pen);
-                        c.drawLine(21, -12, 21, 12, pen);
-                        c.drawLine(21, 12, 9, 5, pen);
-                        break;
-                    case GRID:
-                        box(c, -19, -16, 19, 16);
-                        c.drawLine(4, -16, 4, 16, pen);
-                        c.drawLine(4, -5, 19, -5, pen);
-                        c.drawLine(4, 5, 19, 5, pen);
-                        break;
                 }
                 c.restore();
-            }
-            private void box(Canvas c, int x, int y, int right, int bottom) {
-                rect.set(x, y, right, bottom);
-                c.drawRoundRect(rect, 4, 4, pen);
             }
         };
         if (click != null) {
@@ -272,6 +227,7 @@ final class MiciUi {
             super(owner, android.R.style.Theme_Holo_NoActionBar);
             maxWidth = px(width);
             Window window = getWindow();
+            window.addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
             window.setBackgroundDrawable(new ColorDrawable(0xdc000000));
             window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE |
                     WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);
