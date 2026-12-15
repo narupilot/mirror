@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from comma.media_contract import ClockDomain
 from zoompilot.driver_source import (
@@ -239,6 +239,36 @@ class DriverSourceTests(unittest.TestCase):
             source.acquire("driver")
         self.assertEqual((camera.acquires, camera.releases), (1, 1))
         self.assertEqual(model.releases, 1)
+
+    def test_cabin_frames_without_extra_valid_flag(self):
+        size = 1081344 + 1408 * 380
+        buf = SimpleNamespace(width=1344, height=760, stride=1408, uv_offset=1081344, data=bytes(size))
+        client = Mock(valid=False)
+        client.is_connected.return_value = True
+        client.recv.return_value = buf
+        factory = Mock(return_value=client)
+        factory.available_streams.return_value = {1}
+        reader = VisionIpcCabinReader(module_loader=lambda: (factory, SimpleNamespace(VISION_STREAM_CABIN=1)))
+        now = 20_000_000_000
+        source = DriverFeedSource(reader, FakeReader(), frame_clock_ns=lambda: now)
+        source.grant_consent(DriverConsent("test"))
+        source.acquire("driver")
+        for i in range(10):
+            now += 50_000_000
+            client.frame_id, client.timestamp_sof = i, now - 42_000_000
+            self.assertTrue(source.poll())
+            frame = source.get_latest().frame
+            self.assertEqual((frame.frame_id, frame.captured_at_ns, len(frame.payload)), (i, client.timestamp_sof, size))
+        now += 2_000_000_000
+        self.assertFalse(source.poll())
+        client.timestamp_sof = now
+        client.recv.return_value = None
+        self.assertFalse(source.poll())
+        client.recv.return_value = buf
+        buf.data = bytes(size - 1)
+        with self.assertRaisesRegex(ValueError, "truncated"):
+            source.poll()
+        source.release("driver")
 
     def test_visionipc_binding_uses_pinned_surface_and_logical_only_stop(self):
         class Buffer:
