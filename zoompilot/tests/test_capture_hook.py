@@ -126,6 +126,18 @@ class CaptureHookTests(unittest.TestCase):
             finally:
                 receiver.close()
 
+    def test_private_mici_frame_is_not_read_or_forwarded(self):
+        reader = Mock()
+        with patch.object(capture_hook, "_raw_ui_socket_path", return_value="/private/ui.sock"), \
+                patch.object(capture_hook, "_capture_raw_ipc") as forward:
+            capture_hook.protect_frame()
+            capture_hook.capture(reader)
+            forward.assert_not_called()
+            reader.assert_not_called()
+            # The next ordinary frame is eligible again.
+            capture_hook.capture(reader)
+            forward.assert_called_once_with(reader)
+
     def test_raw_hook_errors_are_contained_and_logs_are_fixed_enum_only(self):
         with patch.object(capture_hook, "_MANAGED_RAW_UI_SOCKET", "/private/ui.sock"), \
                 patch.object(capture_hook, "_raw_adapter", None), \

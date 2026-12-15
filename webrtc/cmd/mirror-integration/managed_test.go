@@ -3,6 +3,8 @@ package main
 import (
 	"encoding/json"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -28,17 +30,37 @@ func TestManagedControlAndLocalEndpoints(t *testing.T) {
 	if got := request("POST", "/v1/offer").Code; got != 404 {
 		t.Fatalf("managed loopback accepted a viewer route: HTTP %d", got)
 	}
-	if err := admission.SetDriverEnabled(true); err == nil {
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	registry, err := webrtcmirror.OpenDeviceRegistry(filepath.Join(dir, "devices.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	admission.devices = registry
+	first, _, err := registry.Pair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, _, err := registry.Pair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := admission.SetDeviceScope(first.ID, "road", 0, "driver"); err == nil {
 		t.Fatal("driver consent was available before media admission")
 	}
 	if err := admission.SetEnabled(true); err != nil {
 		t.Fatal(err)
 	}
-	if err := admission.SetDriverEnabled(true); err == nil {
+	if err := admission.SetDeviceScope(first.ID, "road", 0, "driver"); err == nil {
 		t.Fatal("driver consent was available without LAN")
 	}
 	state.setLANBinding("wlan0", "192.168.25.43:8769")
-	if err := admission.SetDriverEnabled(true); err != nil {
+	if err := admission.SetDeviceScope(first.ID, "road", 0, "driver"); err != nil {
+		t.Fatal(err)
+	}
+	if err := admission.SetDeviceScope(second.ID, "road", 0, "driver"); err != nil {
 		t.Fatal(err)
 	}
 	var active struct {
@@ -48,11 +70,29 @@ func TestManagedControlAndLocalEndpoints(t *testing.T) {
 	if err := json.Unmarshal(demand.Body.Bytes(), &active); err != nil || active.DriverGrant == nil || !*admission.Status().DriverEnabled {
 		t.Fatalf("local consent was not reflected in demand: %v", err)
 	}
+	if err := admission.RevokeDevice(first.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := server.CurrentDriverGrant(); !ok {
+		t.Fatal("revoking one device closed another's grant")
+	}
+	if err := admission.SetDeviceScope(second.ID, "driver", 1, "road"); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := server.CurrentDriverGrant(); ok {
+		t.Fatal("last driver permission did not close the grant")
+	}
+	if err := admission.SetDeviceScope(second.ID, "road", 2, "driver"); err != nil {
+		t.Fatal(err)
+	}
 	if err := admission.SetEnabled(false); err != nil {
 		t.Fatal(err)
 	}
 	if _, ok := server.CurrentDriverGrant(); ok || *admission.Status().DriverEnabled {
 		t.Fatal("media disable left driver consent active")
+	}
+	if devices := registry.List(); len(devices) != 1 || devices[0].Scope != "road" {
+		t.Fatalf("media disable retained driver permission: %+v", devices)
 	}
 }
 
@@ -61,7 +101,7 @@ func TestLocalDriverControlSchema(t *testing.T) {
 		body string
 		ok   bool
 	}{
-		{`{"schema":2,"action":"set_driver_enabled","enabled":true}`, true},
+		{`{"schema":2,"action":"set_driver_enabled","enabled":true}`, false},
 		{`{"schema":2,"action":"set_driver_enabled"}`, false},
 		{`{"schema":2,"action":"set_driver_enabled","enabled":true,"target":"browser"}`, false},
 		{`{"schema":2,"action":"set_driver_enabled","enabled":true,"device_id":"viewer"}`, false},

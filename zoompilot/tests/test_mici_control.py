@@ -31,7 +31,7 @@ def response(**overrides):
         "publisher_connected": False, "active_viewers": 0,
         "interface": None, "bind_address": None, "feed_ingress": feed_ingress(),
         "last_error": None,
-        "pairing_active": False, "pairing_target": "", "devices": [], "pair_code": "",
+        "pairing_active": False, "devices": [], "pair_code": "",
         "pair_expires_seconds": 0,
     }
     value.update(overrides)
@@ -52,13 +52,19 @@ class MiciControlTests(unittest.TestCase):
                       response(feed_ingress=feed_ingress(narrow={"secondary_ingress_fps": 1.0})),
                       response(interface="bad\nvalue"),
                       response(pair_code="12-345678", pair_expires_seconds=60),
-                      response(devices=[{"id": "x" * 22, "created_at": True, "label": "bad", "scope": "ui", "policy_revision": 0, "client_type": "browser"}]),
-                      response(devices=[{"id": "A" * 22, "created_at": 1, "label": "bad\nname", "scope": "ui", "policy_revision": 0, "client_type": "browser"}]),
-                      response(devices=[{"id": "A" * 22, "created_at": 1, "label": "Viewer", "scope": "driver", "policy_revision": 0, "client_type": "browser"}]),
-                      response(pairing_active=False, pairing_target="browser"),
-                      response(pairing_target="gen5w")):
+                      response(devices=[{"id": "x" * 22, "created_at": True, "label": "bad", "scope": "ui", "policy_revision": 0}]),
+                      response(devices=[{"id": "A" * 22, "created_at": 1, "label": "bad\nname", "scope": "ui", "policy_revision": 0}]),
+                      response(devices=[{"id": "A" * 22, "created_at": 1, "label": "Viewer", "scope": "invalid", "policy_revision": 0}]),
+                      response(pair_code="1234", pair_expires_seconds=60),
+                      response(pairing_active=True, pair_code="12345678", pair_expires_seconds=60)):
             with self.subTest(value=value), self.assertRaises(mici_control.ControlError):
                 mici_control._validate_response(value)
+        managed = feed_ingress() + [dict(feed_ingress()[0], feed="driver")]
+        self.assertTrue(mici_control._validate_response(response(driver_enabled=True, feed_ingress=managed))["driver_enabled"])
+        with self.assertRaises(mici_control.ControlError):
+            mici_control._validate_response(response(driver_enabled=True))
+        with self.assertRaises(mici_control.ControlError):
+            mici_control._validate_response(response(driver_enabled=1))
         old_age = (1 << 63) - 1
         self.assertEqual(mici_control._validate_response(response(
             feed_ingress=feed_ingress(ui={"primary_frame_age_ms": old_age}))),
@@ -107,13 +113,13 @@ class MiciControlTests(unittest.TestCase):
         release_pair = threading.Event()
         actions = []
 
-        def exchange(action, enabled=None, device_id=None, target=None, *, path):
-            actions.append((action, enabled, device_id, target))
+        def exchange(action, enabled=None, device_id=None, *, path):
+            actions.append((action, enabled, device_id))
             if action == "issue_pairing":
                 block_pair.set()
                 if not release_pair.wait(1.0):
                     raise TimeoutError("test pairing response timed out")
-                return response(pairing_active=True, pairing_target=target, pair_code="48279163",
+                return response(pairing_active=True, pair_code="4827",
                                 pair_expires_seconds=120)
             return response()
 
@@ -126,7 +132,7 @@ class MiciControlTests(unittest.TestCase):
                     client.poll()
                     time.sleep(0.005)
                 started = time.monotonic()
-                self.assertTrue(client.issue_pairing("gen5w"))
+                self.assertTrue(client.issue_pairing())
                 self.assertLess(time.monotonic() - started, 0.1)
                 self.assertTrue(block_pair.wait(1.0))
                 release_pair.set()
@@ -135,12 +141,12 @@ class MiciControlTests(unittest.TestCase):
                     client.poll()
                     time.sleep(0.005)
                 client.poll()
-                self.assertEqual(client.pair_code, "48279163")
+                self.assertEqual(client.pair_code, "4827")
                 self.assertEqual(client.pair_expires_seconds, 120)
                 # The code is intentionally exposed only via the MICI UI property;
                 # no logger or diagnostic string is produced by the client.
                 self.assertIsNone(client.error)
-                self.assertEqual(actions[-1], ("issue_pairing", None, None, "gen5w"))
+                self.assertEqual(actions[-1], ("issue_pairing", None, None))
                 now[0] = 120.0
                 self.assertIsNone(client.pair_code)
                 self.assertEqual(client.pair_expires_seconds, 0)
@@ -247,263 +253,132 @@ class MiciControlTests(unittest.TestCase):
         with patch.object(mici_control.socket, "SO_PEERCRED", 123, create=True):
             self.assertEqual(mici_control._peer_uid(FakeConnection()), mici_control.os.getuid())
 
-    def test_native_panel_displays_only_sender_applied_state(self):
+    def test_native_panel_hierarchy_and_confirmed_scope(self):
         class NavScroller:
             def __init__(self):
-                self._scroller = SimpleNamespace(add_widgets=lambda _items: None)
+                self._scroller = SimpleNamespace(add_widgets=lambda _items: None, add_widget=lambda _item: None)
+            def _update_state(self): pass
+            def _render(self, _rect): pass
+            def show_event(self): pass
+            def hide_event(self): pass
 
-            def _update_state(self):
-                pass
-
-            def show_event(self):
-                pass
-
-            def hide_event(self):
-                pass
-
-        class BigButton:
-            def __init__(self, text, value="", *_args, **_kwargs):
+        class Button:
+            def __init__(self, text, value="", **_kwargs):
                 self.text, self.value, self.enabled = text, value, True
-                self.callback = None
-
-            def set_click_callback(self, callback): self.callback = callback
-            def set_text(self, value): self.text = value
+            def set_click_callback(self, cb): self.callback = cb
+            def set_text(self, text): self.text = text
             def set_value(self, value): self.value = value
             def set_enabled(self, value): self.enabled = value
+            def set_visible(self, value): self.visible = value
 
-        class FakeClient:
+        class Toggle(Button):
+            def __init__(self, *args, toggle_callback=None, **kwargs):
+                super().__init__(*args, **kwargs)
+                self.callback = toggle_callback
+            def set_checked(self, value): self.checked = value
+
+        class Client:
             def __init__(self):
                 self.applied = response(enabled=False)
-                self.pending = False
-                self.requested = []
-                self.pair_code_value = None
-                self.pair_ttl = 0
-                self.devices = []
-                self.revoked = []
-                self.pairing_revoked = False
-                self.policies = []
-
-            @property
-            def state(self): return self.applied
-
-            @property
-            def busy(self): return self.pending
-
+                self.busy = False
+                self.pair_code = None
+                self.pair_expires_seconds = 0
+                self.actions = []
             def poll(self): return self.applied
-
-            def set_enabled(self, value):
-                self.requested.append(value)
-                self.pending = True
-                return True
-
-            def issue_pairing(self, target):
-                self.pair_code_value = "48279163"
-                self.pair_ttl = 120
-                self.applied.update(pairing_active=True, devices=self.devices,
-                                    pairing_target=target,
-                                    pair_code=self.pair_code_value,
-                                    pair_expires_seconds=self.pair_ttl)
-                return True
-            def revoke_pairing(self):
-                self.pairing_revoked = True
-                self.pair_code_value = None
-                self.applied.update(pairing_active=False, pairing_target="", pair_code="", pair_expires_seconds=0)
-                return True
-            def revoke_device(self, device_id):
-                self.revoked.append(device_id)
-                self.devices = [item for item in self.devices if item["id"] != device_id]
-                self.applied["devices"] = self.devices
-                return True
-            def set_device_label(self, device_id, label):
-                self.policies.append(("label", device_id, label))
-                for item in self.devices:
-                    if item["id"] == device_id:
-                        item["label"] = label
-                        item["policy_revision"] += 1
-                self.applied["devices"] = self.devices
-                return True
-            def set_device_scope(self, device_id, expected_scope, expected_revision, scope):
-                self.policies.append(("scope", device_id, expected_scope, expected_revision, scope))
-                for item in self.devices:
-                    if (item["id"] == device_id and item["scope"] == expected_scope
-                            and item["policy_revision"] == expected_revision):
-                        item["scope"] = scope
-                        item["policy_revision"] += 1
-                        return True
-                return False
-            @property
-            def pair_code(self): return self.pair_code_value
-            @property
-            def pair_expires_seconds(self): return self.pair_ttl
-
+            def set_enabled(self, value): self.actions.append(("enabled", value))
+            def issue_pairing(self): self.actions.append(("pair",))
+            def revoke_pairing(self): self.actions.append(("cancel",))
+            def set_device_scope(self, *args): self.actions.append(("scope", *args))
+            def revoke_device(self, *args): self.actions.append(("revoke", *args))
             def close(self): pass
 
-        class BigInputDialog:
-            def __init__(self, hint, default_text="", **kwargs):
-                self.hint, self.default_text, self.kwargs = hint, default_text, kwargs
+        class Confirmation:
+            def __init__(self, title, icon, confirm_callback):
+                self.title, self.confirm = title, confirm_callback
 
-        class BigConfirmationDialog:
-            def __init__(self, title, icon, **kwargs):
-                self.title, self.icon, self.kwargs = title, icon, kwargs
-
-        fake_modules = {}
-        for name in (
-            "openpilot", "openpilot.system", "openpilot.system.ui",
-            "openpilot.system.ui.widgets", "openpilot.selfdrive",
-            "openpilot.selfdrive.ui", "openpilot.selfdrive.ui.mici",
-            "openpilot.selfdrive.ui.mici.widgets",
-        ):
-            fake_modules[name] = ModuleType(name)
-            fake_modules[name].__path__ = []
-        scroller = ModuleType("openpilot.system.ui.widgets.scroller")
-        scroller.NavScroller = NavScroller
-        button = ModuleType("openpilot.selfdrive.ui.mici.widgets.button")
-        button.BigButton = BigButton
-        application = ModuleType("openpilot.system.ui.lib.application")
-        dialogs = []
-        application.gui_app = SimpleNamespace(push_widget=dialogs.append, texture=lambda *_args: object())
-        dialog_module = ModuleType("openpilot.selfdrive.ui.mici.widgets.dialog")
-        dialog_module.BigInputDialog = BigInputDialog
-        dialog_module.BigConfirmationDialog = BigConfirmationDialog
-        control = ModuleType("openpilot.system.ui.lib.zoompilot_mici_control")
-        control.MiciControlClient = FakeClient
-        fake_modules.update({scroller.__name__: scroller, button.__name__: button,
-                             application.__name__: application, control.__name__: control,
-                             dialog_module.__name__: dialog_module,
-                             "openpilot.system.ui.lib": ModuleType("openpilot.system.ui.lib")})
-        fake_modules["openpilot.system.ui.lib"].__path__ = []
-        module_name = "mici_panel_under_test"
-        module_spec = importlib.util.spec_from_file_location(
-            module_name, Path(__file__).resolve().parents[1] / "mici_panel.py")
-        module = importlib.util.module_from_spec(module_spec)
-        with patch.dict(sys.modules, fake_modules):
-            module_spec.loader.exec_module(module)
-            panel = module.CommaMirrorLayout()
-            panel._open_client()
-            panel._update_state()
-            self.assertEqual(panel._enabled.value, "Disabled")
-            self.assertEqual(panel._connection.value, "Bridge waiting")
-            self.assertTrue(panel._enabled.enabled)
-            panel._request_toggle()
-            self.assertEqual(panel._client.requested, [True])
-            panel._update_state()
-            self.assertEqual(panel._enabled.value, "Requesting change")
-            panel._client.pending = False
-            panel._client.applied = response(enabled=True)
-            panel._update_state()
-            self.assertEqual(panel._enabled.value, "Enabled")
-            panel._client.applied = response(enabled=True, publisher_connected=True,
-                                             feed_ingress=feed_ingress(ui={
-                                                 "primary_ingress_fps": 7.5,
-                                                 "primary_frame_age_ms": 18,
-                                             }))
-            panel._update_state()
-            self.assertEqual(panel._performance.value, "UI 7.5/-- · Wide --/-- · Narrow --/--")
-            self.assertEqual(panel._connection.value, "Bridge ready · per-feed status below")
-            self.assertEqual(panel._enabled.value, "Enabled")
-            panel._client.applied = response(enabled=True, publisher_connected=True, feed_ingress=feed_ingress(
-                ui={"primary_ingress_fps": 10.0, "primary_frame_age_ms": 30},
-                wide={"primary_frame_age_ms": 2501},
-                narrow={"secondary_frame_age_ms": 200},
-            ))
-            panel._update_state()
-            self.assertEqual(panel._performance.value, "UI 10.0/-- · Wide stale/-- · Narrow --/sampling")
-            panel._client.applied = response(enabled=False, publisher_connected=True,
-                                             feed_ingress=feed_ingress(ui={
-                                                 "primary_ingress_fps": 7.5,
-                                                 "primary_frame_age_ms": 18,
-                                             }))
-            panel._update_state()
-            self.assertEqual(panel._connection.value, "Bridge ready · mirroring off")
-            self.assertEqual(panel._enabled.value, "Disabled")
-            panel._client.applied = response(service_ready=False, publisher_connected=False)
-            panel._update_state()
-            self.assertEqual(panel._connection.value, "Service unavailable")
-            panel._client.applied = response(enabled=True, publisher_connected=True,
-                                             feed_ingress=feed_ingress(ui={
-                                                 "primary_ingress_fps": 7.5,
-                                                 "primary_frame_age_ms": 18,
-                                             }))
-            panel._update_state()
-            self.assertEqual(panel._network.value, "LAN listener unavailable")
-            self.assertFalse(panel._pairing_gen5w.enabled)
-            panel._request_pairing("gen5w")
-            self.assertIsNone(panel._client.pair_code)
-            panel._client.applied = response(enabled=True, publisher_connected=True,
-                                             interface="wlan0", bind_address="192.168.25.43",
-                                             feed_ingress=feed_ingress(ui={
-                                                 "primary_ingress_fps": 7.5,
-                                                 "primary_frame_age_ms": 18,
-                                             }))
-            panel._update_state()
-            panel._request_pairing("gen5w")
-            panel._update_state()
-            self.assertEqual(panel._pairing_gen5w.value, "48279163   120s · tap to cancel")
-            self.assertEqual(panel._pairing_browser.value, "Replace with Browser PIN")
+        modules = {}
+        for name in ("openpilot", "openpilot.system", "openpilot.system.ui", "openpilot.system.ui.widgets",
+                     "openpilot.system.ui.lib", "openpilot.selfdrive", "openpilot.selfdrive.ui",
+                     "openpilot.selfdrive.ui.mici", "openpilot.selfdrive.ui.mici.widgets"):
+            modules[name] = ModuleType(name)
+            modules[name].__path__ = []
+        for name, attrs in {
+            "openpilot.system.ui.widgets.scroller": {"NavScroller": NavScroller},
+            "openpilot.selfdrive.ui.mici.widgets.button": {"BigButton": Button, "BigToggle": Toggle},
+            "openpilot.system.ui.lib.application": {},
+            "openpilot.system.ui.lib.zoompilot_mici_control": {"MiciControlClient": Client},
+            "openpilot.system.ui.lib.zoompilot_capture": {"protect_frame": lambda: protected.append(True)},
+            "openpilot.selfdrive.ui.mici.widgets.dialog": {"BigConfirmationDialog": Confirmation},
+        }.items():
+            module = ModuleType(name)
+            module.__dict__.update(attrs)
+            modules[name] = module
+        dialogs, protected = [], []
+        app = ModuleType("openpilot.system.ui.lib.application")
+        app.gui_app = SimpleNamespace(push_widget=dialogs.append, texture=lambda *_: None)
+        modules[app.__name__] = app
+        spec = importlib.util.spec_from_file_location("mici_panel_under_test",
+            Path(__file__).resolve().parents[1] / "mici_panel.py")
+        panel = importlib.util.module_from_spec(spec)
+        with patch.dict(sys.modules, modules):
+            spec.loader.exec_module(panel)
+            main = panel.CommaMirrorLayout()
+            main.show_event()
+            main._update_state()
+            self.assertFalse(main._mirroring.checked)
+            main._mirroring.callback(True)
+            self.assertEqual(main._client.actions, [("enabled", True)])
+            main._update_state()
+            self.assertFalse(main._mirroring.checked)
+            main._pair.callback()
+            pair = dialogs.pop()
+            pair.show_event()
+            pair._client.applied = response(interface="wlan0", bind_address="192.168.1.2:8769")
+            pair._update_state()
+            pair._update_state()
+            self.assertEqual(pair._client.actions, [("pair",)])
+            pair._client.applied.update(pairing_active=True, pair_code="4827", pair_expires_seconds=120)
+            pair._client.pair_code, pair._client.pair_expires_seconds = "4827", 120
+            pair._update_state()
+            self.assertEqual("4827 / 120s / cancel", pair._pin.value)
+            pair._render(None)
+            self.assertTrue(protected)
+            pair._pair()
+            self.assertEqual(pair._client.actions[-1], ("cancel",))
             first, second = "A" * 22, "B" * 22
-            panel._client.devices = [{"id": first, "created_at": 1, "label": "Front tablet", "scope": "ui", "policy_revision": 0, "client_type": "gen5w"},
-                                     {"id": second, "created_at": 2, "label": "Phone", "scope": "road", "policy_revision": 0, "client_type": "browser"}]
-            panel._client.applied["devices"] = panel._client.devices
-            panel._update_state()
-            self.assertEqual(panel._devices.value, "2 registered; tap to select")
-            self.assertEqual(panel._device_label.value, "gen5w · Front tablet")
-            self.assertEqual(panel._permission.value, "UI only; viewing")
-            self.assertTrue(panel._revoke.enabled)
-            self.assertEqual(panel._selected_device, first)
-            panel._rename_selected()
-            self.assertEqual(len(dialogs), 1)
-            self.assertEqual(dialogs[0].default_text, "Front tablet")
-            panel._select_device()
-            dialogs[0].kwargs["confirm_callback"]("Dash tablet")
-            self.assertEqual(panel._client.policies[-1], ("label", first, "Dash tablet"))
-            panel._update_state()
-            self.assertEqual(panel._device_label.value, "browser · Phone")
-            panel._select_device()
-            panel._update_state()
-            self.assertEqual(panel._device_label.value, "gen5w · Dash tablet")
-            panel._toggle_scope()
-            self.assertEqual(len(dialogs), 2)
-            self.assertIn("read-only", dialogs[1].title)
-            self.assertIn("Dash tablet", dialogs[1].title)
-            self.assertEqual(len(panel._client.policies), 1)
-            panel._select_device()
-            dialogs[1].kwargs["confirm_callback"]()
-            self.assertEqual(panel._client.policies[-1], ("scope", first, "ui", 1, "road"))
-            panel._select_device()
-            self.assertEqual(panel._selected_device, first)
-            panel._update_state()
-            self.assertEqual(panel._permission.value, "UI + Wide/Narrow; read-only")
-            # A stale grant confirmation cannot survive a scope change away and back (ABA).
-            panel._client.set_device_scope(first, "road", 2, "ui")
-            panel._update_state()
-            panel._toggle_scope()
-            stale_confirmation = dialogs[2]
-            panel._client.set_device_scope(first, "ui", 3, "road")
-            panel._client.set_device_scope(first, "road", 4, "ui")
-            actions_before_stale = len(panel._client.policies)
-            stale_confirmation.kwargs["confirm_callback"]()
-            self.assertEqual(len(panel._client.policies), actions_before_stale + 1)
-            self.assertEqual(panel._client.policies[-1], ("scope", first, "ui", 3, "road"))
-            self.assertEqual(panel._client.devices[0]["scope"], "ui")
-            panel._select_device()
-            panel._revoke_selected()
-            self.assertEqual(panel._client.revoked, [second])
-            panel.hide_event()
-
-            # A new panel client cannot recover a one-time PIN retained only
-            # by the previous process-local client. Keep its active/cancel
-            # action truthful and do not expose the PIN again.
-            panel.show_event()
-            panel._client.applied = response(pairing_active=True, pairing_target="gen5w")
-            panel._update_state()
-            self.assertEqual(panel._pairing_gen5w.value,
-                             "Gen5W pairing active · PIN hidden · tap to cancel")
-            self.assertIsNone(panel._client.pair_code)
-            self.assertTrue(panel._pairing_gen5w.enabled)
-            self.assertFalse(panel._pairing_browser.enabled)
-            panel._pairing_gen5w.callback()
-            self.assertTrue(panel._client.pairing_revoked)
-            panel.hide_event()
+            devices = [{"id": first, "label": "Tablet", "scope": "road", "policy_revision": 7},
+                       {"id": second, "label": "Phone", "scope": "road", "policy_revision": 3}]
+            listing = panel.DevicesPage()
+            listing.show_event()
+            listing._client.applied = response(devices=devices)
+            listing._update_state()
+            self.assertEqual([r.text for r in listing._rows[:2]], ["Tablet", "Phone"])
+            listing._rows[0].callback()
+            detail = dialogs.pop()
+            self.assertEqual(detail._id, first)
+            detail.show_event()
+            detail._client.applied = response(devices=devices, driver_enabled=False)
+            detail._update_state()
+            detail._cabin.callback(True)
+            confirm = dialogs.pop()
+            self.assertEqual(detail._client.actions, [])
+            confirm.confirm()
+            self.assertEqual(detail._client.actions[-1], ("scope", first, "road", 7, "driver"))
+            devices[0]["scope"] = "driver"
+            detail._update_state()
+            self.assertEqual(detail._cabin.value, "Approval needed")
+            detail._cabin.callback(True)
+            reapprove = dialogs.pop()
+            reapprove.confirm()
+            self.assertEqual(detail._client.actions[-1], ("scope", first, "driver", 7, "driver"))
+            detail._client.applied["driver_enabled"] = True
+            detail._cabin.callback(False)
+            self.assertEqual(detail._client.actions[-1], ("scope", first, "driver", 7, "road"))
+            detail._forget.callback()
+            dialogs.pop().confirm()
+            self.assertEqual(detail._client.actions[-1], ("revoke", first))
+            for page in (main, pair, listing, detail):
+                page.hide_event()
 
 
 if __name__ == "__main__":

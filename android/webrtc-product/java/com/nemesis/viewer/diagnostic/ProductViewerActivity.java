@@ -1,9 +1,7 @@
 package com.nemesis.viewer.diagnostic;
 
 import android.app.Activity;
-import android.content.ActivityNotFoundException;
 import android.app.Dialog;
-import android.content.Intent;
 import android.content.SharedPreferences;
 import static com.nemesis.viewer.diagnostic.MiciUi.*;
 import android.graphics.Color;
@@ -14,15 +12,12 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
-import android.net.Uri;
-import android.text.InputType;
 import android.view.Gravity;
 import android.view.TextureView;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowManager;
 import android.widget.Button;
-import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 
@@ -33,8 +28,6 @@ import com.nemesis.viewer.LanOfferClient;
 import com.nemesis.viewer.LanPairingClient;
 import com.nemesis.viewer.ViewerSession;
 import java.io.IOException;
-import java.io.ByteArrayOutputStream;
-import java.io.InputStream;
 import java.net.Proxy;
 import java.net.URL;
 import java.security.cert.Certificate;
@@ -42,9 +35,6 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.WeakHashMap;
-import java.util.Arrays;
-import java.util.HashSet;
-import java.util.Set;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.RejectedExecutionException;
@@ -57,10 +47,6 @@ import javax.net.ssl.HttpsURLConnection;
 import javax.net.ssl.SSLPeerUnverifiedException;
 
 public class ProductViewerActivity extends Activity implements TextureView.SurfaceTextureListener {
-    private static final int REQUEST_ENROLLMENT_FILE = 7401;
-    private static final Set<String> LOCAL_DOCUMENT_PROVIDERS = new HashSet<String>(Arrays.asList(
-            "com.android.externalstorage.documents", "com.android.providers.media.documents",
-            "com.android.providers.downloads.documents"));
     private final ScheduledThreadPoolExecutor timer = new ScheduledThreadPoolExecutor(1);
     private final ExecutorService discoveryWorker = new ThreadPoolExecutor(1, 1, 0L,
             TimeUnit.MILLISECONDS, new ArrayBlockingQueue<Runnable>(1), runnable -> {
@@ -77,13 +63,11 @@ public class ProductViewerActivity extends Activity implements TextureView.Surfa
                 return thread;
             }, new ThreadPoolExecutor.AbortPolicy());
     private Dialog enrollmentDialog;
-    private Dialog discoveryRouteDialog;
-    private EditText enrollmentHostField;
-    private EditText enrollmentPortField;
-    private EditText enrollmentCertificateField;
-    private TextView enrollmentImportStatus;
-    private TextView enrollmentCertificateStatus;
-    private boolean awaitingEnrollmentFile;
+    private boolean disconnected;
+    private boolean searching;
+    private int searchEpoch;
+    private View settings;
+    private final Runnable retryDiscovery = () -> search(null);
     private final WeakHashMap<SurfaceTexture, Boolean> ownedTextures = new WeakHashMap<>();
     private final Map<String, TextView> tileStatus = new HashMap<>();
     private final Map<String, FrameLayout> feedTiles = new HashMap<>();
@@ -104,11 +88,9 @@ public class ProductViewerActivity extends Activity implements TextureView.Surfa
     };
     private final Runnable playbackFreshness = this::checkPlaybackFreshness;
     private boolean liveThumbnails;
-    private boolean driverPreview;
     private boolean multiviewSupported;
     private String pendingPrimaryFeed;
     private ProductPaneGeometry.Layout paneLayout;
-    private View multiviewButton;
     private boolean destroyed;
     private FrameLayout screen;
     private LinearLayout rail;
@@ -120,14 +102,10 @@ public class ProductViewerActivity extends Activity implements TextureView.Surfa
     private String activePrimaryFeed;
     private MiciUi ui;
     private TextView status;
-    private MiciUi.Badge railStatus;
     private TextView welcome;
     private View connectionIcon;
     private View privacyIcon;
-    private Button mainAction;
     private View mainMessage;
-    private MiciUi.Badge liveBadge;
-    private final Map<String, MiciUi.Badge> badges = new HashMap<>();
     private SurfaceTexture texture;
     private SurfaceDecoder.Target target;
     private ViewerSession session;
@@ -140,6 +118,7 @@ public class ProductViewerActivity extends Activity implements TextureView.Surfa
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
         for (String feed : FeedSelectorModel.FEEDS) {
             feedPlayback.put(feed, new FeedPlaybackState(feed));
             feedGeneration.put(feed, new AtomicLong());
@@ -168,16 +147,8 @@ public class ProductViewerActivity extends Activity implements TextureView.Surfa
         rail.setPadding(pad, pad, pad, pad);
         screen.addView(rail, new FrameLayout.LayoutParams(1, 1));
         addIconButton(BACK, "Back", this::finish);
-        addIconButton(CAMERA, "Choose primary feed", this::showFeedPicker).setActivated(true);
-        multiviewButton = addIconButton(GRID, "Enable live road thumbnails",
-                () -> setLiveThumbnails(!liveThumbnails));
-        addIconButton(SETTINGS, "Connection settings", this::showSettings);
         rail.addView(new View(this), new LinearLayout.LayoutParams(-1, 0, 1));
-        railStatus = ui.new Badge("Offline", true);
-        railStatus.setGravity(Gravity.CENTER);
-        railStatus.setSingleLine();
-        railStatus.setPadding(0, 0, 0, ui.px(18));
-        rail.addView(railStatus, new LinearLayout.LayoutParams(-1, -2));
+        addIconButton(SETTINGS, "Settings", this::showSettings);
 
         secondaryPane = new FrameLayout(this);
         secondaryPane.setClickable(false);
@@ -198,21 +169,7 @@ public class ProductViewerActivity extends Activity implements TextureView.Surfa
         status.setGravity(Gravity.CENTER);
         status.setPadding(ui.px(20), ui.px(14), ui.px(20), ui.px(14));
         message.addView(status);
-        mainAction = ui.button("Connection settings", true);
-        mainAction.setOnClickListener(v -> {
-            if ("permission_denied".equals(primaryState) || "feed_unavailable".equals(primaryState)) {
-                showFeedPicker();
-            } else {
-                showSettings();
-            }
-        });
-        mainAction.setMinWidth(ui.px(322));
-        message.addView(mainAction, new LinearLayout.LayoutParams(-2, -2));
         video.addView(message, new FrameLayout.LayoutParams(-1, -1));
-        liveBadge = ui.new Badge("LIVE");
-        liveBadge.tone(GREEN);
-        liveBadge.setVisibility(View.GONE);
-        ui.badge(video, liveBadge, true);
         video.addOnLayoutChangeListener((view, left, top, right, bottom,
                                         oldLeft, oldTop, oldRight, oldBottom) -> fitVideo());
         screen.addView(video, new FrameLayout.LayoutParams(1, 1, Gravity.LEFT | Gravity.TOP));
@@ -221,6 +178,7 @@ public class ProductViewerActivity extends Activity implements TextureView.Surfa
                                           oldLeft, oldTop, oldRight, oldBottom) -> applyPaneLayout());
         refreshFeedTiles();
         setContentView(screen);
+        liveThumbnails = getSharedPreferences("viewer_settings", MODE_PRIVATE).getBoolean("multiview", false);
         credentialVault = new ViewerCredentialVault(this);
         try {
             ViewerCredentialVault.Record saved = credentialVault.load();
@@ -228,7 +186,8 @@ public class ProductViewerActivity extends Activity implements TextureView.Surfa
                     saved.certificatePem, saved.deviceId, saved.routeInterface);
         } catch (Exception unavailable) {
             // Do not log enrollment data or secrets. Re-pairing remains explicit in Settings.
-            status.setText("Saved viewer authorization unavailable");
+            disconnected = true;
+            status.setText("Pair again in Settings");
         }
         if (config != null) status.setText("Connecting");
         refreshPrimary();
@@ -236,23 +195,15 @@ public class ProductViewerActivity extends Activity implements TextureView.Surfa
 
     private void refreshPrimary() {
         boolean live = cover != null && cover.getVisibility() == View.INVISIBLE;
-        boolean switching = pendingPrimaryFeed != null;
         mainMessage.setVisibility(live ? View.GONE : View.VISIBLE);
-        liveBadge.setVisibility(live ? View.VISIBLE : View.GONE);
-        if (live) {
-            liveBadge.setText(switching ? "Preparing " + FeedSelectorModel.title(pendingPrimaryFeed) : "LIVE");
-            liveBadge.tone(switching ? AMBER : GREEN);
-        }
+        ui.border(video, live ? GREEN : failedFeeds.contains(selected) ? RED : MUTED);
         boolean denied = "permission_denied".equals(primaryState);
         boolean unavailable = "feed_unavailable".equals(primaryState);
         boolean rejected = denied || "authentication_failed".equals(primaryState) || "trust_failed".equals(primaryState);
-        railStatus.setText(live ? "Live" : rejected ? "Locked" : config == null ? "Offline" : "Waiting");
-        railStatus.tone(live ? GREEN : rejected || unavailable ? AMBER : MUTED);
         if (live) return;
         connectionIcon.setVisibility(rejected ? View.GONE : View.VISIBLE);
         privacyIcon.setVisibility(rejected ? View.VISIBLE : View.GONE);
         status.setTextColor(rejected || unavailable ? AMBER : MUTED);
-        mainAction.setText(denied || unavailable ? "Choose primary feed" : "Connection settings");
         welcome.setText(config == null ? "NaruPilot Mirror" : FeedSelectorModel.title(selected));
     }
 
@@ -278,7 +229,6 @@ public class ProductViewerActivity extends Activity implements TextureView.Surfa
         }
         previewArea.addView(preview, new FrameLayout.LayoutParams(-1, -1));
         MiciUi.Badge title = ui.new Badge(FeedSelectorModel.shortTitle(feed));
-        badges.put(feed, title);
         ui.badge(tile, title, false);
         tileStatus.put(feed, preview);
         feedTiles.put(feed, tile);
@@ -296,10 +246,8 @@ public class ProductViewerActivity extends Activity implements TextureView.Surfa
         int height = screen.getHeight();
         ProductPaneGeometry.Layout next = ProductPaneGeometry.calculate(width, height,
                 dp(48) + 2 * ui.px(10), dp(320), dp(160), Math.max(dp(48), ui.px(144)));
-        boolean showLabel = next.multiviewSupported && next.rail.width >= ui.px(114) && height >= dp(48) * 4 + ui.px(96);
-        int available = height - ui.px(52) - (showLabel ? ui.px(44) : 0);
-        int buttonHeight = Math.min(Math.max(dp(48), ui.px(98)), Math.max(1, available / 4));
-        for (int i = 0; i < 4; i++) {
+        int buttonHeight = Math.min(Math.max(dp(48), ui.px(98)), Math.max(1, (height - ui.px(36)) / 2));
+        for (int i = 0; i <= 2; i += 2) {
             View button = rail.getChildAt(i);
             ViewGroup.LayoutParams lp = button.getLayoutParams();
             if (lp.height != buttonHeight) {
@@ -307,7 +255,6 @@ public class ProductViewerActivity extends Activity implements TextureView.Surfa
                 button.setLayoutParams(lp);
             }
         }
-        railStatus.setVisibility(showLabel ? View.VISIBLE : View.GONE);
         boolean wasSupported = multiviewSupported;
         paneLayout = next;
         multiviewSupported = next.multiviewSupported;
@@ -367,7 +314,8 @@ public class ProductViewerActivity extends Activity implements TextureView.Surfa
         for (Map.Entry<String, TextView> item : tileStatus.entrySet()) {
             String feed = item.getKey();
             String state = FeedSelectorModel.previewStatus(feed, selected);
-            item.getValue().setText("driver".equals(feed) ? "Consent required" : "Tap to view");
+            item.getValue().setText(blockedPreviews.containsKey(feed) ? blockedPreviews.get(feed)
+                    : "driver".equals(feed) ? "Consent required" : "Tap to view");
             FrameLayout tile = feedTiles.get(feed);
             tile.setContentDescription(FeedSelectorModel.title(feed) + ", " + state);
             tile.setVisibility(multiviewSupported && !feed.equals(selected) ? View.VISIBLE : View.GONE);
@@ -378,30 +326,10 @@ public class ProductViewerActivity extends Activity implements TextureView.Surfa
         return Math.round(value * getResources().getDisplayMetrics().density);
     }
 
-    private void showFeedPicker() {
-        MiciUi.Sheet sheet = ui.new Sheet("Primary feed", null, 740);
-        for (String feed : FeedSelectorModel.FEEDS) {
-            Button choice = ui.button(FeedSelectorModel.title(feed)
-                    + (selected.equals(feed) ? "   ·   Selected" : ""), selected.equals(feed));
-            choice.setOnClickListener(v -> {
-                select(feed);
-                sheet.dismiss();
-            });
-            ui.row(sheet.body, choice);
-        }
-        ui.row(sheet.body, ui.text("Driver requires permission and local consent on the sender.", 19, MUTED, false));
-        Button driver = ui.button(driverPreview ? "Stop driver preview" : "Start driver preview", false);
-        driver.setOnClickListener(v -> {
-            setDriverPreview(!driverPreview);
-            sheet.dismiss();
-        });
-        ui.row(sheet.body, driver);
-        sheet.show();
-    }
-
     @Override protected void onResume() {
         super.onResume();
         resumed = true;
+        if (config == null && !disconnected) beginSearch();
         reconcile();
         main.removeCallbacks(playbackFreshness);
         main.post(playbackFreshness);
@@ -411,8 +339,8 @@ public class ProductViewerActivity extends Activity implements TextureView.Surfa
         resumed = false;
         endpointRecovery.cancel();
         main.removeCallbacks(playbackFreshness);
-        // ACTION_OPEN_DOCUMENT temporarily backgrounds this Activity.
-        if (!awaitingEnrollmentFile) dismissEnrollment();
+        closeSettings();
+        dismissEnrollment();
         detachVideo();
         super.onPause();
     }
@@ -436,29 +364,17 @@ public class ProductViewerActivity extends Activity implements TextureView.Surfa
         super.onDestroy();
     }
 
-    private void setDriverPreview(boolean enabled) {
-        driverPreview = enabled;
-        Thumbnail previous = thumbnails.remove("driver");
-        if (previous != null) previous.detach();
-        recoveryFor("driver").recovered();
-        if (enabled && !liveThumbnails) setLiveThumbnails(true);
-        else reconcile();
-    }
-
     // Sender authorization and source availability govern each requested feed.
     private void setLiveThumbnails(boolean enabled) {
         if (Looper.myLooper() != Looper.getMainLooper()) throw new IllegalStateException("UI thread required");
         if (liveThumbnails == enabled) return;
         liveThumbnails = enabled;
-        multiviewButton.setContentDescription(enabled ? "Disable live road thumbnails" : "Enable live road thumbnails");
-        multiviewButton.setActivated(enabled);
-        multiviewButton.invalidate();
+        getSharedPreferences("viewer_settings", MODE_PRIVATE).edit().putBoolean("multiview", enabled).apply();
         if (enabled && !multiviewSupported) {
             status.setText("Multiview unavailable at this size");
             return;
         }
         if (!enabled) {
-            driverPreview = false;
             detachThumbnails();
         } else {
             for (String feed : FeedSelectorModel.FEEDS) {
@@ -478,8 +394,89 @@ public class ProductViewerActivity extends Activity implements TextureView.Surfa
     }
 
     private boolean videoVisible() {
-        return !destroyed && resumed && hasWindowFocus() && config != null
+        return !destroyed && resumed && !disconnected && !searching && hasWindowFocus() && config != null
                 && video.getWindowVisibility() == View.VISIBLE && video.isShown();
+    }
+
+    // Read back once on a fault only. Never keep cabin pixels. Unverified
+    // driving state limits every still to three seconds from presentation.
+    private final Map<String, Still> stills = new HashMap<>();
+    // A rejected thumbnail has no decoder lease. Retry only after an explicit
+    // selection, a new viewer lifetime, or re-enabling multiview.
+    private final Map<String, String> blockedPreviews = new HashMap<>();
+    private final java.util.Set<String> failedFeeds = new java.util.HashSet<>();
+
+    private final class Still implements Runnable {
+        final FrameLayout layer = new FrameLayout(ProductViewerActivity.this);
+        final TextView age = ui.text("", 22, WHITE, true);
+        final long presented;
+        final String feed;
+        Still(String id, FrameLayout parent, android.graphics.Bitmap image, long time) {
+            feed = id;
+            presented = time;
+            android.widget.ImageView still = new android.widget.ImageView(ProductViewerActivity.this);
+            still.setImageBitmap(image);
+            android.graphics.ColorMatrix matrix = new android.graphics.ColorMatrix();
+            matrix.setSaturation(0);
+            still.setColorFilter(new android.graphics.ColorMatrixColorFilter(matrix));
+            still.setAlpha(.48f);
+            layer.setBackgroundColor(Color.BLACK);
+            layer.addView(still, new FrameLayout.LayoutParams(-1, -1));
+            age.setGravity(Gravity.CENTER);
+            age.setBackgroundColor(0xdd771919);
+            age.setPadding(0, ui.px(10), 0, ui.px(10));
+            layer.addView(age, new FrameLayout.LayoutParams(-1, -2, Gravity.CENTER));
+            parent.addView(layer, new FrameLayout.LayoutParams(-1, -1));
+        }
+        public void run() {
+            if (stills.get(feed) != this) return;
+            long elapsed = SystemClock.elapsedRealtime() - presented;
+            if (elapsed >= 3000) { dropStill(feed); return; }
+            age.setText("Frozen  ·  " + elapsed / 1000 + "s ago");
+            main.postDelayed(this, 1000 - elapsed % 1000);
+        }
+    }
+
+    private void dropStill(String feed) {
+        Still old = stills.remove(feed);
+        if (old != null) {
+            main.removeCallbacks(old);
+            // TextureView can report presentation inside KitKat's display-list
+            // traversal. Hide now, but never splice its sibling array mid-draw.
+            old.layer.setVisibility(View.GONE);
+            main.post(() -> {
+                if (old.layer.getParent() instanceof ViewGroup) {
+                    ((ViewGroup) old.layer.getParent()).removeView(old.layer);
+                }
+            });
+        }
+    }
+
+    private void tileState(String feed, String state, FrameLayout tile, TextureView source,
+                           long presented, boolean displayed) {
+        if (displayed || "sharing_off".equals(state) || "permission_denied".equals(state)
+                || "authentication_failed".equals(state) || "trust_failed".equals(state)) {
+            dropStill(feed);
+            failedFeeds.remove(feed);
+        }
+        if (fault(state)) failedFeeds.add(feed);
+        ui.border(tile, displayed ? GREEN : failedFeeds.contains(feed) ? RED : MUTED);
+        if (!("reconnecting".equals(state) || "stale".equals(state)) || "driver".equals(feed)
+                || presented <= 0 || SystemClock.elapsedRealtime() - presented >= 3000
+                || stills.containsKey(feed) || source == null || !source.isAvailable()
+                || source.getWidth() < 1 || source.getHeight() < 1) return;
+        int w = Math.min(source.getWidth(), 480);
+        int h = Math.max(1, w * source.getHeight() / source.getWidth());
+        if (h > 480) return;
+        try {
+            android.graphics.Bitmap bitmap = source.getBitmap(w, h);
+            if (bitmap == null) return;
+            Still still = new Still(feed, tile, bitmap, presented);
+            stills.put(feed, still);
+            still.run();
+        } catch (RuntimeException | OutOfMemoryError unavailable) {
+            // A lost surface or low memory leaves the opaque cover in place.
+        }
     }
 
     private void checkPlaybackFreshness() {
@@ -490,6 +487,7 @@ public class ProductViewerActivity extends Activity implements TextureView.Surfa
             FeedPlaybackState.Snapshot snapshot = feedPlayback.get(activePrimaryFeed).snapshot(
                     now, FeedPlaybackState.DEFAULT_STALE_AFTER_MS);
             if (snapshot.status == FeedPlaybackState.Status.STALE) {
+                tileState(activePrimaryFeed, "stale", video, textureView, snapshot.lastTextureUpdateAtMs, false);
                 status.setText("Reconnecting");
                 recoveryFor(activePrimaryFeed).failed(SystemClock.uptimeMillis());
                 if (pendingPrimaryFeed != null) {
@@ -506,6 +504,7 @@ public class ProductViewerActivity extends Activity implements TextureView.Surfa
             FeedPlaybackState.Snapshot snapshot = feedPlayback.get(feed).snapshot(
                     now, FeedPlaybackState.DEFAULT_STALE_AFTER_MS);
             if (snapshot.status == FeedPlaybackState.Status.STALE) {
+                tileState(feed, "stale", feedTiles.get(feed), thumbnail.view, snapshot.lastTextureUpdateAtMs, false);
                 recoveryFor(feed).failed(SystemClock.uptimeMillis());
                 thumbnails.remove(feed);
                 thumbnail.detach();
@@ -535,15 +534,15 @@ public class ProductViewerActivity extends Activity implements TextureView.Surfa
             textureView = new TextureView(this);
             textureView.setSurfaceTextureListener(this);
             cover = new View(this);
-            cover.setBackgroundColor(INK);
+            cover.setBackgroundColor(Color.BLACK);
             video.addView(textureView, 0, new FrameLayout.LayoutParams(-1, -1, Gravity.CENTER));
             video.addView(cover, 1, new FrameLayout.LayoutParams(-1, -1));
         }
         if (textureView.isAvailable()) startPrimary(textureView.getSurfaceTexture());
         if (target == null || !liveThumbnails || !multiviewSupported || !thumbnailStartup.admitsThumbnails()) return;
-        for (String feed : ThumbnailPlan.subscriptions(selected, true, driverPreview)) {
+        for (String feed : ThumbnailPlan.subscriptions(selected, true, true)) {
             if (feed.equals(selected) || feed.equals(pendingPrimaryFeed)
-                    || thumbnails.containsKey(feed)) continue;
+                    || blockedPreviews.containsKey(feed) || thumbnails.containsKey(feed)) continue;
             long now = SystemClock.uptimeMillis();
             long startupDelay = thumbnailStartup.delay(now);
             long feedRetryDelay = recoveryFor(feed).delay(now);
@@ -602,11 +601,19 @@ public class ProductViewerActivity extends Activity implements TextureView.Surfa
 
     private void detachVideo() {
         cancelScheduledReconcile();
+        for (String feed : FeedSelectorModel.FEEDS) dropStill(feed);
+        failedFeeds.clear();
         detachThumbnails();
         detachPrimary();
     }
 
     private void detachThumbnails() {
+        blockedPreviews.clear();
+        for (String feed : FeedSelectorModel.FEEDS) if (!feed.equals(selected)) {
+            dropStill(feed);
+            failedFeeds.remove(feed);
+            ui.border(feedTiles.get(feed), failedFeeds.contains(feed) ? RED : MUTED);
+        }
         for (Thumbnail thumb : thumbnails.values()) thumb.detach();
         thumbnails.clear();
         refreshFeedTiles();
@@ -643,6 +650,7 @@ public class ProductViewerActivity extends Activity implements TextureView.Surfa
     }
 
     private void select(String feed) {
+        if (config == null || disconnected || searching) return;
         if (!FeedSelectorModel.supports(feed) || feed.equals(pendingPrimaryFeed)) return;
         if (feed.equals(selected)) {
             if (pendingPrimaryFeed != null) {
@@ -685,6 +693,11 @@ public class ProductViewerActivity extends Activity implements TextureView.Surfa
 
     private void showPrimary(String feed) {
         pendingPrimaryFeed = null;
+        dropStill(selected);
+        failedFeeds.remove(selected);
+        dropStill(feed);
+        failedFeeds.remove(feed);
+        blockedPreviews.remove(feed);
         selected = feed;
         status.setText("Connecting");
         recoveryFor(feed).recovered();
@@ -756,7 +769,7 @@ public class ProductViewerActivity extends Activity implements TextureView.Surfa
                     feedGeneration.get(feed).set(generation);
                 } else if ("stale".equals(state) || "reconnecting".equals(state)) {
                     playback.snapshot(SystemClock.elapsedRealtime(), FeedPlaybackState.DEFAULT_STALE_AFTER_MS);
-                } else if ("trust_failed".equals(state) || "authentication_failed".equals(state)
+                } else if ("trust_failed".equals(state) || "authentication_failed".equals(state) || "sharing_off".equals(state)
                         || "permission_denied".equals(state) || "feed_unavailable".equals(state)) {
                     if ("driver".equals(feed) && "permission_denied".equals(state)) playback.revokeAuthorization();
                     else playback.closeTrack(generation);
@@ -766,12 +779,14 @@ public class ProductViewerActivity extends Activity implements TextureView.Surfa
                     if (target != current || feedGeneration.get(feed).get() != callbackGeneration) return;
                     FeedPlaybackState.Snapshot snapshot = playback.snapshot(
                             SystemClock.elapsedRealtime(), FeedPlaybackState.DEFAULT_STALE_AFTER_MS);
-                    boolean textureUpdated = snapshot.textureUpdates > 0;
+                    boolean textureUpdated = snapshot.status == FeedPlaybackState.Status.RECEIVING && snapshot.textureUpdates > 0;
                     if ("receiving".equals(state)) {
                         primaryState = textureUpdated ? "receiving" : "waiting_texture";
                     } else {
                         primaryState = state;
                     }
+                    tileState(feed, state, video, textureView, snapshot.lastTextureUpdateAtMs,
+                            "receiving".equals(state) && textureUpdated);
                     cover.setVisibility("receiving".equals(state) && textureUpdated
                             ? View.INVISIBLE : View.VISIBLE);
                     refreshPrimary();
@@ -788,6 +803,9 @@ public class ProductViewerActivity extends Activity implements TextureView.Surfa
                             status.setText("trust_failed".equals(state) ? "Certificate rejected" :
                                     "Credential rejected");
                             if (liveThumbnails) thumbnailStartup.primaryRejected();
+                            break;
+                        case "sharing_off":
+                            status.setText("Mirroring off");
                             break;
                         case "permission_denied":
                             status.setText("driver".equals(feed) ? "Driver view requires sender permission and local consent"
@@ -921,22 +939,20 @@ public class ProductViewerActivity extends Activity implements TextureView.Surfa
                 String failure = null;
                 try {
                     updated = enrolled.atEndpoint(suggestion.host, Integer.toString(suggestion.port), routeInterface);
-                    credentialVault.save(suggestion.host, Integer.toString(suggestion.port),
-                            enrolled.certificatePem, enrolled.deviceId, enrolled.bearer, routeInterface);
                 } catch (Exception rejected) {
                     failure = "Could not save the approved address; the previous enrollment remains active";
                 }
                 final ProductConnection result = updated;
                 final String error = failure;
                 main.post(() -> {
-                    if (destroyed || config != enrolled) return;
+                    if (destroyed || config != enrolled || disconnected || searching || !resumed) return;
                     if (result == null) {
                         status.setText(error == null ? "Address update failed" : error);
                         return;
                     }
+                    credentialVault.save(result);
                     config = result;
-                    getSharedPreferences("viewer_settings", MODE_PRIVATE).edit()
-                            .putString("host", result.host).putString("port", result.port).apply();
+
                     if (resumed) {
                         detachVideo();
                         reconcile();
@@ -975,7 +991,7 @@ public class ProductViewerActivity extends Activity implements TextureView.Surfa
             view.setSurfaceTextureListener(this);
             shade.setGravity(Gravity.CENTER);
             shade.setPadding(ui.px(10), ui.px(44), ui.px(10), 0);
-            shade.setBackgroundColor(INK);
+            shade.setBackgroundColor(Color.BLACK);
             shade.setText("Connecting");
             frame.setBackgroundColor(Color.BLACK);
             frame.addView(view, new FrameLayout.LayoutParams(-1, -1, Gravity.CENTER));
@@ -996,7 +1012,7 @@ public class ProductViewerActivity extends Activity implements TextureView.Surfa
             // detach before Target releases the retained SurfaceTexture.
             if (playback != null) playback.close();
             previewAreas.get(feed).removeView(frame);
-            badges.get(feed).tone(MUTED);
+            ui.border(feedTiles.get(feed), failedFeeds.contains(feed) ? RED : MUTED);
             tileStatus.get(feed).setVisibility(View.VISIBLE);
             if (!targetOwnsLease) releaseLease(feed);
         }
@@ -1034,24 +1050,33 @@ public class ProductViewerActivity extends Activity implements TextureView.Surfa
                     } else if ("stale".equals(state) || "reconnecting".equals(state)) {
                         playbackState.snapshot(SystemClock.elapsedRealtime(),
                                 FeedPlaybackState.DEFAULT_STALE_AFTER_MS);
-                    } else if ("trust_failed".equals(state) || "authentication_failed".equals(state)
+                    } else if ("trust_failed".equals(state) || "authentication_failed".equals(state) || "sharing_off".equals(state)
                             || "permission_denied".equals(state) || "feed_unavailable".equals(state)) {
                         if ("driver".equals(id) && "permission_denied".equals(state)) playbackState.revokeAuthorization();
                         else playbackState.closeTrack(generation.get());
                     }
+                    final long callbackGeneration = generation.get();
                     main.post(() -> {
-                        if (retired || output != current) return;
+                        if (retired || output != current || generation.get() != callbackGeneration) return;
                         FeedPlaybackState.Snapshot snapshot = playbackState.snapshot(
                                 SystemClock.elapsedRealtime(), FeedPlaybackState.DEFAULT_STALE_AFTER_MS);
-                        boolean live = "receiving".equals(state) && snapshot.textureUpdates > 0;
+                        boolean live = "receiving".equals(state) && snapshot.status == FeedPlaybackState.Status.RECEIVING && snapshot.textureUpdates > 0;
                         shade.setVisibility(live ? View.INVISIBLE : View.VISIBLE);
-                        badges.get(feed).tone(live ? GREEN : "connecting".equals(state) ? MUTED : AMBER);
+                        tileState(feed, state, feedTiles.get(feed), view, snapshot.lastTextureUpdateAtMs, live);
                         shade.setText("connecting".equals(state) ? "Connecting" :
                                 "receiving".equals(state) ? "Waiting for video" :
                                 "permission_denied".equals(state) ? ("driver".equals(id) ? "Consent required"
                                         : "Access denied in MICI") :
+                                        "sharing_off".equals(state) ? "Mirroring off" :
                                         "feed_unavailable".equals(state) ? "Unavailable · retrying" :
                                                 "Preview unavailable");
+                        if (("permission_denied".equals(state) || "sharing_off".equals(state))
+                                && thumbnails.get(feed) == Thumbnail.this) {
+                            blockedPreviews.put(feed, shade.getText().toString());
+                            thumbnails.remove(feed);
+                            Thumbnail.this.detach();
+                            tileStatus.get(feed).setText(blockedPreviews.get(feed));
+                        }
                     });
                 }
             });
@@ -1063,7 +1088,7 @@ public class ProductViewerActivity extends Activity implements TextureView.Surfa
             SurfaceDecoder.Target previous = output;
             output = null;
             shade.setVisibility(View.VISIBLE);
-            badges.get(feed).tone(MUTED);
+            ui.border(feedTiles.get(feed), failedFeeds.contains(feed) ? RED : MUTED);
             if (playback != null) playback.close();
             previous.detach();
             if (!retired) {
@@ -1083,8 +1108,10 @@ public class ProductViewerActivity extends Activity implements TextureView.Surfa
             if (retired || output == null || view.getSurfaceTexture() != available) return;
             if (playbackState.textureUpdated(generation.get(), SystemClock.elapsedRealtime())) {
                 recoveryFor(feed).recovered();
-                shade.setVisibility(View.INVISIBLE);
-                badges.get(feed).tone(GREEN);
+                if (shade.getVisibility() != View.INVISIBLE) {
+                    shade.setVisibility(View.INVISIBLE);
+                    tileState(feed, "receiving", feedTiles.get(feed), view, 0, true);
+                }
             }
         }
 
@@ -1121,385 +1148,289 @@ public class ProductViewerActivity extends Activity implements TextureView.Surfa
         if (!feedPlayback.get(feed).textureUpdated(generation, SystemClock.elapsedRealtime())) return;
         recoveryFor(feed).recovered();
         if ("receiving".equals(primaryState) && cover != null && cover.getVisibility() == View.INVISIBLE) return;
+        tileState(feed, "receiving", video, textureView, 0, true);
         if (cover != null) cover.setVisibility(View.INVISIBLE);
         primaryState = "receiving";
         status.setText(primaryReceivingStatus());
         refreshPrimary();
         if (liveThumbnails) {
             thumbnailStartup.primaryReady();
-            reconcile();
+            main.post(this::reconcile);
         }
     }
 
     private void showSettings() {
-        if (enrollmentDialog != null) return;
-        SharedPreferences stored = getSharedPreferences("viewer_settings", MODE_PRIVATE);
-        MiciUi.Sheet dialog = ui.new Sheet("Connection settings", "Pair and connect", 1330);
-        boolean wide = screen.getWidth() >= ui.px(1060);
-        LinearLayout identity = ui.column();
-        LinearLayout network = ui.column();
-        if (wide) {
-            LinearLayout columns = new LinearLayout(this);
-            ui.half(columns, identity);
-            ui.half(columns, network);
-            identity.setPadding(0, 0, ui.px(12), 0);
-            network.setPadding(ui.px(12), 0, 0, 0);
-            ui.row(dialog.body, columns);
-        } else {
-            ui.row(dialog.body, identity);
-            ui.row(dialog.body, network);
-        }
-        ui.row(identity, ui.text("01    Sender certificate", 24, GREEN, true));
-        enrollmentCertificateStatus = ui.text(config == null
-                ? "Choose viewer-enrollment.json from local storage."
-                : "Saved sender certificate ready.", 20, MUTED, false);
-        ui.row(identity, enrollmentCertificateStatus);
-        Button importEnrollment = ui.button("Choose local enrollment file", false);
-        ui.row(identity, importEnrollment);
-        Button manualCertificate = ui.button("Enter certificate manually", false);
-        ui.row(identity, manualCertificate);
-        EditText certificate = ui.field("Sender certificate (PEM)",
-                InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
-        certificate.setVisibility(View.GONE);
-        ui.row(identity, certificate);
-        enrollmentCertificateField = certificate;
-        if (config != null) certificate.setText(config.certificatePem);
-        enrollmentImportStatus = ui.text("Only use a file from your own sender.", 19, MUTED, false);
-        ui.row(identity, enrollmentImportStatus);
+        if (settings != null) return;
+        dismissEnrollment();
+        FrameLayout backdrop = new FrameLayout(this);
+        settings = backdrop;
+        backdrop.setBackgroundColor(0xe0000000);
+        backdrop.setClickable(true);
+        LinearLayout body = ui.column();
+        int pad = ui.px(26);
+        body.setPadding(pad, pad, pad, pad);
+        body.setBackground(ui.surface(PANEL, 32, BORDER));
+        LinearLayout heading = new LinearLayout(this);
+        ui.half(heading, ui.text("Settings", 34, WHITE, true));
+        Button done = ui.button("Done", false);
+        done.setOnClickListener(v -> closeSettings());
+        ui.half(heading, done);
+        body.addView(heading);
+        boolean saved = config != null;
+        String label = saved ? "Mirror · " + config.deviceId.substring(0, 4) : "No paired device";
+        ui.row(body, ui.text(label, 21, MUTED, false));
+        Button connection = ui.button(!saved ? "Connection: Pair" :
+                disconnected ? "Connection: Connect" : "Connection: Disconnect", false);
+        connection.setOnClickListener(v -> {
+            closeSettings();
+            if (config == null) { beginSearch(); return; }
+            disconnected = !disconnected;
+            status.setText(disconnected ? "Disconnected" : "Connecting");
+            reconcile();
+        });
+        ui.row(body, connection);
+        Button multi = ui.button(liveThumbnails ? "Multiview: On" : "Multiview: Off", liveThumbnails);
+        multi.setOnClickListener(v -> {
+            closeSettings();
+            setLiveThumbnails(!liveThumbnails);
+        });
+        ui.row(body, multi);
+        Button pair = ui.button("Pair another device", false);
+        pair.setOnClickListener(v -> { closeSettings(); beginSearch(); });
+        ui.row(body, pair);
+        Button forget = ui.button("Forget device", false);
+        forget.setEnabled(saved || disconnected);
+        forget.setOnClickListener(v -> {
+            closeSettings();
+            MiciUi.Sheet confirmation = ui.new Sheet("Forget device?", "Forget", 740);
+            ui.row(confirmation.body, ui.text("Remove this connection from the viewer.", 22, MUTED, false));
+            confirmation.confirm.setOnClickListener(action -> {
+                disconnected = true;
+                detachVideo();
+                config = null;
+                selected = "ui";
+                credentialVault.forget();
+                getSharedPreferences("viewer_settings", MODE_PRIVATE).edit().remove("host").remove("port").apply();
+                status.setText("Disconnected");
+                refreshPrimary();
+                refreshFeedTiles();
+                placeSecondaryCards();
+                confirmation.dismiss();
+            });
+            enrollmentDialog = confirmation;
+            confirmation.show();
+        });
+        ui.row(body, forget);
+        android.widget.ScrollView scroll = new android.widget.ScrollView(this);
+        scroll.addView(body);
+        backdrop.addView(scroll, new FrameLayout.LayoutParams(
+                Math.min(ui.px(740), screen.getWidth() - 2 * pad), -2, Gravity.CENTER));
+        screen.addView(backdrop, new FrameLayout.LayoutParams(-1, -1));
+    }
 
-        ui.row(network, ui.text("02    Local network", 24, GREEN, true));
-        LinearLayout endpoint = new LinearLayout(this);
-        EditText host = ui.field("Sender IPv4", InputType.TYPE_CLASS_PHONE);
-        host.setText(stored.getString("host", ""));
-        EditText port = ui.field("HTTPS port", InputType.TYPE_CLASS_NUMBER);
-        port.setText(stored.getString("port", "8769"));
-        enrollmentHostField = host;
-        enrollmentPortField = port;
-        endpoint.addView(host, new LinearLayout.LayoutParams(0, -2, 2));
-        ui.half(endpoint, port);
-        ui.row(network, endpoint);
-        Button discover = ui.button("Discover on local network", false);
-        ui.row(network, discover);
-        Button useSuggestion = ui.button("Use suggested address", true);
-        useSuggestion.setVisibility(View.GONE);
-        ui.row(network, useSuggestion);
-        TextView discoveryStatus = ui.text("Discovery suggests an address only.", 19, MUTED, false);
-        ui.row(network, discoveryStatus);
-        ui.row(network, ui.text("03    PIN from MICI", 24, GREEN, true));
-        EditText pin = ui.field("One-time PIN (XXXX-XXXX)",
-                InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_VARIATION_PASSWORD);
-        pin.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(9)});
-        ui.row(network, pin);
-        ui.row(network, ui.text("On the sender, open Mirror and choose Gen5W enrollment.", 19, MUTED, false));
-        TextView pairingStatus = ui.text("", 20, AMBER, false);
-        pairingStatus.setGravity(Gravity.CENTER);
-        dialog.notice(pairingStatus);
-        final String[] enrolledRouteInterface = new String[]{""};
-        final Discovery.NetworkRoute[] selectedPairingRoute = new Discovery.NetworkRoute[]{null};
-        enrollmentDialog = dialog;
-        dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
-        dialog.setOnDismissListener(ignored -> {
-            if (enrollmentDialog == dialog) dismissEnrollment();
-        });
-        dialog.show();
-        importEnrollment.setOnClickListener(view -> openEnrollmentFilePicker());
-        manualCertificate.setOnClickListener(view -> {
-            certificate.setMinLines(3);
-            certificate.setVisibility(View.VISIBLE);
-            manualCertificate.setVisibility(View.GONE);
-            enrollmentCertificateStatus.setText("Paste the PEM certificate from your sender.");
-        });
-        discover.setOnClickListener(view -> {
-            useSuggestion.setVisibility(View.GONE);
-            runDiscovery(dialog, discover, discoveryStatus, "Listing eligible local IPv4 routes…",
-                    attempt -> Discovery.eligibleRoutes(), routes -> {
-                        if (routes.isEmpty()) {
-                            discoveryStatus.setText("No eligible private route. Enter the sender address manually.");
-                            return;
-                        }
-                        DiscoveryResult<Discovery.NetworkRoute> searchRoute = route -> {
-                            runDiscovery(dialog, discover, discoveryStatus, "Looking for a sender on " + route + "…",
-                                    attempt -> Discovery.discover(route, attempt.cancellation), found -> {
-                                        if (found == null) {
-                                            discoveryStatus.setText("No WebRTC sender replied on this route. " +
-                                                    "Check that the WebRTC service is running or enter the HTTPS address manually.");
-                                            return;
-                                        }
-                                        discoveryStatus.setText("Suggested HTTPS address: " + found.host + ":" + found.port);
-                                        useSuggestion.setOnClickListener(apply -> {
-                                            host.setText(found.host);
-                                            port.setText(Integer.toString(found.port));
-                                            enrolledRouteInterface[0] = route.interfaceName();
-                                            selectedPairingRoute[0] = route;
-                                            useSuggestion.setVisibility(View.GONE);
-                                            discoveryStatus.setText("Verify the sender certificate and credential before connecting.");
-                                        });
-                                        useSuggestion.setVisibility(View.VISIBLE);
-                                    });
-                        };
-                        if (routes.size() == 1) {
-                            // Tapping Discover authorizes a probe on the sole eligible route.
-                            // A UDP reply still never sets the endpoint or starts enrollment.
-                            searchRoute.use(routes.get(0));
-                        } else {
-                            discoveryStatus.setText("Choose one local route to search.");
-                            chooseDiscoveryRoute(routes, discoveryStatus, searchRoute);
-                        }
-                    });
-        });
-        dialog.confirm.setOnClickListener(view -> {
-            String address = host.getText().toString().trim();
-            String portText = port.getText().toString().trim();
-            String pem = certificate.getText().toString().trim();
-            final String normalizedPin;
-            final java.security.KeyStore trust;
-            try {
-                normalizedPin = LanPairingClient.normalizePin(pin.getText().toString().trim());
-                // Validate address and enrolled TLS trust before sending the one-time code.
-                ProductConnection.endpoint(address, portText);
-                trust = ProductConnection.trustStoreForEnrollment(pem, address);
-            } catch (Exception rejected) {
-                pairingStatus.setTextColor(AMBER);
-                pairingStatus.setText(rejected.getMessage() != null && rejected.getMessage().contains("PIN")
-                        ? "Enter the eight digits shown in MICI." : "Check the private address and sender certificate.");
-                return;
-            }
-            pin.setText("");
-            dialog.setCancelable(false);
-            dialog.confirm.setEnabled(false);
-            dialog.cancel.setEnabled(false);
-            pairingStatus.setTextColor(GREEN);
-            pairingStatus.setText("Pairing over verified HTTPS…");
-            final String routeInterfaceAtClick = enrolledRouteInterface[0];
-            final Discovery.NetworkRoute routeAtClick = selectedPairingRoute[0];
-            try {
-                pairingWorker.execute(() -> {
-                    ProductConnection enrolled = null;
-                    String error = null;
-                    try {
-                        String routeInterface = routeInterfaceAtClick;
-                        Discovery.NetworkRoute pairingRoute;
-                        try {
-                            // Bind the PIN exchange to the exact route chosen during discovery, or
-                            // resolve one unambiguous route for a manually entered private address.
-                            pairingRoute = Discovery.routeForHost(address,
-                                    routeInterface.isEmpty() ? null : routeInterface);
-                            if (routeAtClick != null && !routeAtClick.sameRoute(pairingRoute)) {
-                                throw new IOException("Selected route changed before pairing");
-                            }
-                            if (routeAtClick != null) pairingRoute = routeAtClick;
-                            routeInterface = pairingRoute.interfaceName();
-                        } catch (IOException | SecurityException noEligibleRoute) {
-                            error = "Select an active private route that contains the sender address";
-                            throw new PairingRouteException();
-                        }
-                        if (routeInterface.isEmpty()) {
-                            error = "Select an active private route that contains the sender address";
-                            throw new PairingRouteException();
-                        }
-                        LanPairingClient.Result paired = new LanPairingClient(
-                                ProductConnection.pairingEndpoint(address, portText), trust, pairingRoute)
-                                .pair(normalizedPin);
-                        credentialVault.save(address, portText, pem, paired.deviceId, paired.credential,
-                                routeInterface);
-                        enrolled = new ProductConnection(address, portText, paired.credential, pem,
-                                paired.deviceId, routeInterface);
-                    } catch (LanPairingClient.PairingRejectedException rejected) {
-                        error = rejected.status == 401 ? "PIN expired, already used, or rejected" :
-                                "Sender rejected pairing";
-                    } catch (PairingRouteException rejected) {
-                        // The route error was prepared without exposing endpoint or enrollment data.
-                    } catch (Exception rejected) {
-                        error = "Pairing failed; verify the sender address and enrolled certificate";
-                    }
-                    final ProductConnection result = enrolled;
-                    final String failure = error;
-                    main.post(() -> {
-                        if (destroyed) return;
-                        if (result != null) {
-                            config = result;
-                            driverPreview = false;
-                            if ("driver".equals(selected)) selected = "ui";
-                            refreshFeedTiles();
-                            placeSecondaryCards();
-                            stored.edit().putString("host", address).putString("port", portText).apply();
-                            detachVideo();
-                            dialog.dismiss();
-                            reconcile();
-                        } else if (!destroyed) {
-                            dialog.setCancelable(true);
-                            dialog.confirm.setEnabled(true);
-                            dialog.cancel.setEnabled(true);
-                            pairingStatus.setTextColor(AMBER);
-                            pairingStatus.setText(failure == null ? "Pairing failed" : failure);
-                        }
-                    });
-                });
-            } catch (RejectedExecutionException busy) {
-                dialog.setCancelable(true);
-                dialog.confirm.setEnabled(true);
-                dialog.cancel.setEnabled(true);
-                pairingStatus.setTextColor(AMBER);
-                pairingStatus.setText("Pairing is busy; try again");
-            }
-        });
+    private void closeSettings() {
+        if (settings != null) screen.removeView(settings);
+        settings = null;
+    }
+
+    @Override public void onBackPressed() {
+        if (settings != null) closeSettings();
+        else super.onBackPressed();
     }
 
     private void dismissEnrollment() {
-        awaitingEnrollmentFile = false;
+        searching = false;
+        ++searchEpoch;
+        main.removeCallbacks(retryDiscovery);
         discoveryLifecycle.cancelActive();
-        Dialog picker = discoveryRouteDialog;
-        discoveryRouteDialog = null;
-        if (picker != null) picker.dismiss();
-        Dialog enrollment = enrollmentDialog;
+        Dialog previous = enrollmentDialog;
         enrollmentDialog = null;
-        if (enrollment != null) enrollment.dismiss();
-        enrollmentHostField = null;
-        enrollmentPortField = null;
-        enrollmentCertificateField = null;
-        enrollmentImportStatus = null;
-        enrollmentCertificateStatus = null;
+        if (previous != null) previous.dismiss();
     }
 
-    private void openEnrollmentFilePicker() {
-        Intent picker = new Intent(Intent.ACTION_OPEN_DOCUMENT);
-        picker.addCategory(Intent.CATEGORY_OPENABLE);
-        // SAF providers disagree on JSON MIME types (some expose the export as
-        // application/octet-stream). The bounded parser below still accepts
-        // only the exact enrollment schema and verifies its certificate/SAN.
-        picker.setType("*/*");
-        picker.putExtra(Intent.EXTRA_LOCAL_ONLY, true);
-        if (picker.resolveActivity(getPackageManager()) == null) {
-            if (enrollmentImportStatus != null) enrollmentImportStatus.setText("Local file picker unavailable. Use a supported local document provider or enter the certificate manually.");
-            return;
-        }
-        awaitingEnrollmentFile = true;
-        try {
-            startActivityForResult(picker, REQUEST_ENROLLMENT_FILE);
-        } catch (ActivityNotFoundException unavailable) {
-            awaitingEnrollmentFile = false;
-            if (enrollmentImportStatus != null) enrollmentImportStatus.setText("Local file picker unavailable. Use a supported local document provider or enter the certificate manually.");
-        }
+    private void beginSearch() {
+        dismissEnrollment();
+        searching = true;
+        detachVideo();
+        search(null);
     }
 
-    @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
-        super.onActivityResult(requestCode, resultCode, data);
-        if (requestCode != REQUEST_ENROLLMENT_FILE) return;
-        awaitingEnrollmentFile = false;
-        if (resultCode != RESULT_OK || data == null || enrollmentDialog == null) return;
-        Uri uri = data.getData();
-        if (uri == null || !isLocalEnrollmentDocument(uri)) {
-            if (enrollmentImportStatus != null) enrollmentImportStatus.setText("Choose a local file from supported device storage.");
-            return;
-        }
-        final Dialog owner = enrollmentDialog;
-        try {
-            pairingWorker.execute(() -> {
-                ViewerEnrollmentFile.Imported imported = null;
-                byte[] content = null;
-                try (InputStream input = getContentResolver().openInputStream(uri)) {
-                    if (input == null) throw new IOException("document unavailable");
-                    content = readEnrollmentBytes(input);
-                    imported = ViewerEnrollmentFile.parse(content);
-                } catch (Exception rejected) {
-                    // Provider exception text and document contents may include private enrollment data.
-                } finally {
-                    if (content != null) Arrays.fill(content, (byte) 0);
-                }
-                final ViewerEnrollmentFile.Imported result = imported;
-                main.post(() -> {
-                    if (destroyed || enrollmentDialog != owner || !owner.isShowing()) return;
-                    if (result == null) {
-                        enrollmentImportStatus.setText("Enrollment file is invalid or could not be read.");
-                        return;
-                    }
-                    enrollmentHostField.setText(result.host);
-                    enrollmentPortField.setText(Integer.toString(result.port));
-                    enrollmentCertificateField.setText(result.certificatePem);
-                    enrollmentCertificateStatus.setText("Enrollment certificate loaded for " + result.host + ". Review the address, enter the current MICI PIN, then pair.");
-                    enrollmentImportStatus.setText("Loaded for review. Enter the current MICI PIN and tap Pair and connect.");
-                });
-            });
-        } catch (RejectedExecutionException busy) {
-            if (enrollmentImportStatus != null) enrollmentImportStatus.setText("Enrollment check is busy; try again shortly.");
-        }
-    }
-
-    private boolean isLocalEnrollmentDocument(Uri uri) {
-        return "content".equals(uri.getScheme()) && LOCAL_DOCUMENT_PROVIDERS.contains(uri.getAuthority());
-    }
-
-    private static byte[] readEnrollmentBytes(InputStream input) throws IOException {
-        ByteArrayOutputStream output = new ByteArrayOutputStream();
-        byte[] buffer = new byte[2048];
-        int count;
-        while ((count = input.read(buffer)) != -1) {
-            if (output.size() + count > ViewerEnrollmentFile.MAX_BYTES) throw new IOException("document too large");
-            output.write(buffer, 0, count);
-        }
-        return output.toByteArray();
-    }
-
-    private void chooseDiscoveryRoute(List<Discovery.NetworkRoute> routes, TextView status,
-                                      DiscoveryResult<Discovery.NetworkRoute> selection) {
-        MiciUi.Sheet picker = ui.new Sheet("Choose a local route", null, 860);
-        for (Discovery.NetworkRoute route : routes) {
-            Button option = ui.button(route.toString(), false);
-            option.setOnClickListener(view -> {
-                picker.dismiss();
-                selection.use(route);
-            });
-            ui.row(picker.body, option);
-        }
-        discoveryRouteDialog = picker;
-        picker.setOnCancelListener(ignored ->
-                status.setText("Discovery cancelled. You can enter the address manually."));
-        picker.setOnDismissListener(ignored -> {
-            if (discoveryRouteDialog == picker) discoveryRouteDialog = null;
-        });
-        picker.show();
-    }
-
-    private interface DiscoveryTask<T> {
-        T run(DiscoveryLifecycle.Attempt attempt) throws IOException;
-    }
-
-    private static final class PairingRouteException extends Exception { }
-
-    private interface DiscoveryResult<T> {
-        void use(T result);
-    }
-
-    private <T> void runDiscovery(Dialog owner, Button button, TextView status, String pending,
-                                  DiscoveryTask<T> task, DiscoveryResult<T> callback) {
-        if (enrollmentDialog != owner || !owner.isShowing()) return;
-        button.setEnabled(false);
-        status.setText(pending);
+    private void search(Discovery.NetworkRoute chosen) {
+        if (!searching || destroyed || !resumed) return;
+        status.setText("Searching for Mirror…");
         DiscoveryLifecycle.Attempt attempt = discoveryLifecycle.begin();
         try {
             discoveryWorker.execute(() -> {
-                T value = null;
-                boolean unavailable = false;
                 try {
-                    value = task.run(attempt);
-                } catch (IOException | SecurityException failed) {
-                    unavailable = true;
+                    List<Discovery.NetworkRoute> routes = Discovery.eligibleRoutes();
+                    if (routes.isEmpty()) throw new IOException();
+                    if (chosen == null && routes.size() > 1) {
+                        main.post(() -> {
+                            if (discoveryLifecycle.complete(attempt)) {
+                                choose("Choose network", routes, this::search);
+                            }
+                        });
+                        return;
+                    }
+                    Discovery.NetworkRoute route = chosen == null ? routes.get(0) : chosen;
+                    List<Discovery.Result> found = Discovery.discoverAll(route, attempt.cancellation);
+                    if (found.isEmpty()) throw new IOException();
+                    main.post(() -> {
+                        if (!discoveryLifecycle.complete(attempt)) return;
+                        if (found.size() == 1) showPin(route, found.get(0));
+                        else choose("Choose Mirror", found, result -> showPin(route, result));
+                    });
+                } catch (IOException | RuntimeException unavailable) {
+                    main.post(() -> {
+                        if (discoveryLifecycle.complete(attempt)) main.postDelayed(retryDiscovery, 2400);
+                    });
                 }
-                T result = value;
-                boolean failed = unavailable;
-                runOnUiThread(() -> {
-                    if (!discoveryLifecycle.complete(attempt) || enrollmentDialog != owner ||
-                            !owner.isShowing() || isFinishing() || isDestroyed()) return;
-                    button.setEnabled(true);
-                    if (failed) status.setText("Discovery route unavailable. Choose it again or enter the address manually.");
-                    else callback.use(result);
-                });
             });
         } catch (RejectedExecutionException busy) {
-            discoveryLifecycle.cancelActive();
-            button.setEnabled(true);
-            status.setText("Discovery is busy. Try again or enter the address manually.");
+            if (discoveryLifecycle.complete(attempt)) main.postDelayed(retryDiscovery, 2400);
         }
     }
 
+    private interface Selection<T> { void select(T value); }
+
+    private <T> void choose(String title, List<T> options, Selection<T> action) {
+        MiciUi.Sheet sheet = ui.new Sheet(title, null, 740);
+        for (T choice : options) {
+            String hint = choice instanceof Discovery.Result ? ((Discovery.Result) choice).host
+                    : ((Discovery.NetworkRoute) choice).localAddress();
+            Button row = ui.button("Mirror · " + hint, false);
+            row.setOnClickListener(v -> { sheet.dismiss(); action.select(choice); });
+            ui.row(sheet.body, row);
+        }
+        present(sheet);
+    }
+
+    private void present(MiciUi.Sheet sheet) {
+        enrollmentDialog = sheet;
+        sheet.setOnCancelListener(ignored -> {
+            dismissEnrollment();
+            if (config == null || disconnected) status.setText("Open Settings to pair");
+            reconcile();
+        });
+        sheet.show();
+    }
+
+    private void showPin(Discovery.NetworkRoute route, Discovery.Result sender) {
+        final int attempt = searchEpoch;
+        try {
+            pairingWorker.execute(() -> {
+                try {
+                    String pem = LanPairingClient.certificatePem(
+                            LanPairingClient.fetchSenderCertificate(sender.host, sender.port, route));
+                    main.post(() -> {
+                        if (attempt == searchEpoch && resumed && searching) keypad(route, sender, pem, attempt);
+                    });
+                } catch (Exception unavailable) {
+                    main.post(() -> {
+                        if (attempt == searchEpoch && resumed && searching) main.postDelayed(retryDiscovery, 2400);
+                    });
+                }
+            });
+        } catch (RejectedExecutionException busy) {
+            main.postDelayed(retryDiscovery, 2400);
+        }
+    }
+
+    private void keypad(Discovery.NetworkRoute route, Discovery.Result sender, String pem, int attempt) {
+        MiciUi.Sheet dialog = ui.new Sheet("Pair device", "Pair and connect", 820);
+        dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        TextView hint = ui.text("On comma four, choose Mirror → pair device", 21, MUTED, false);
+        ui.row(dialog.body, hint);
+        LinearLayout slots = new LinearLayout(this);
+        TextView[] marks = new TextView[4];
+        for (int i = 0; i < marks.length; i++) {
+            marks[i] = ui.text("—", 32, WHITE, true);
+            marks[i].setGravity(Gravity.CENTER);
+            marks[i].setBackground(ui.surface(INK, 18, BORDER));
+            ui.half(slots, marks[i]);
+            marks[i].getLayoutParams().height = ui.px(60);
+        }
+        ui.row(dialog.body, slots);
+        StringBuilder digits = new StringBuilder(4);
+        Runnable update = () -> {
+            for (int i = 0; i < 4; i++) marks[i].setText(i < digits.length() ? "●" : "—");
+            dialog.confirm.setEnabled(digits.length() == 4);
+        };
+        update.run();
+        for (int row = 0; row < 4; row++) {
+            LinearLayout keys = new LinearLayout(this);
+            for (int col = 0; col < 3; col++) {
+                int key = row * 3 + col + 1;
+                String title = key == 10 ? "Clear" : key == 11 ? "0" : key == 12 ? "Delete" : String.valueOf(key);
+                Button button = ui.button(title, false);
+                button.setOnClickListener(v -> {
+                    if (!dialog.cancel.isEnabled()) return;
+                    if (key == 10) digits.setLength(0);
+                    else if (key == 12) digits.setLength(Math.max(0, digits.length() - 1));
+                    else if (digits.length() < 4) digits.append(title);
+                    update.run();
+                });
+                ui.half(keys, button);
+            }
+            ui.row(dialog.body, keys);
+        }
+        dialog.confirm.setOnClickListener(v -> {
+            if (digits.length() != 4) return;
+            String pin = digits.toString();
+            digits.setLength(0);
+            update.run();
+            dialog.cancel.setEnabled(false);
+            dialog.setCancelable(false);
+            hint.setText("Pairing…");
+            try {
+                pairingWorker.execute(() -> {
+                    try {
+                        String host = sender.host, port = Integer.toString(sender.port);
+                        LanPairingClient.Result result = new LanPairingClient(
+                                ProductConnection.pairingEndpoint(host, port),
+                                ProductConnection.trustStore(pem, host), route).pair(pin);
+                        ProductConnection paired = new ProductConnection(host, port, result.credential,
+                                pem, result.deviceId, route.interfaceName());
+                        main.post(() -> {
+                            if (attempt != searchEpoch || enrollmentDialog != dialog || !resumed) return;
+                            credentialVault.save(paired);
+                            config = paired;
+                            disconnected = false;
+                            selected = "ui";
+                            dismissEnrollment();
+                            refreshFeedTiles();
+                            placeSecondaryCards();
+                            status.setText("Connecting");
+                            reconcile();
+                        });
+                    } catch (LanPairingClient.PairingRejectedException rejected) {
+                        main.post(() -> {
+                            if (attempt != searchEpoch || enrollmentDialog != dialog) return;
+                            hint.setTextColor(AMBER);
+                            hint.setText("PIN rejected or expired");
+                            dialog.cancel.setEnabled(true);
+                            dialog.setCancelable(true);
+                        });
+                    } catch (Exception unavailable) {
+                        main.post(() -> {
+                            if (attempt != searchEpoch || enrollmentDialog != dialog) return;
+                            dialog.dismiss();
+                            status.setText("Sender unavailable · searching again");
+                            main.postDelayed(retryDiscovery, 2000);
+                        });
+                    }
+                });
+            } catch (RejectedExecutionException busy) {
+                dialog.cancel.setEnabled(true);
+                dialog.setCancelable(true);
+                hint.setText("Try again");
+            }
+        });
+        present(dialog);
+    }
+
+    private static boolean fault(String state) {
+        return "stale".equals(state) || "reconnecting".equals(state) || "feed_unavailable".equals(state)
+                || "trust_failed".equals(state) || "authentication_failed".equals(state);
+    }
 }

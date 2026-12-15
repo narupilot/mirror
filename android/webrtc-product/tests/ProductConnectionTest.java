@@ -8,7 +8,7 @@ public final class ProductConnectionTest {
         check(ProductConnection.endpoint("10.1.0.2", "443").equals("https://10.1.0.2/v1/offer"));
         check(ProductConnection.pairingEndpoint("192.168.25.43", "8769")
                 .equals("https://192.168.25.43:8769/v1/pair"));
-        check("48279163".equals(com.nemesis.viewer.LanPairingClient.normalizePin("4827-9163")));
+        check("0123".equals(com.nemesis.viewer.LanPairingClient.normalizePin("0123")));
         for (String invalid : new String[]{"127.0.0.1", "8.8.8.8", "sender.local", "192.168.001.1",
                 "172.32.0.1", "10.1.0.2/path", "10.1.0.2@host", "10.1.0.256"}) {
             rejected(() -> ProductConnection.endpoint(invalid, "8769"));
@@ -16,7 +16,7 @@ public final class ProductConnectionTest {
         for (String invalid : new String[]{"", "0", "099", "65536", "443?x"}) {
             rejected(() -> ProductConnection.endpoint("10.1.0.2", invalid));
         }
-        for (String invalid : new String[]{"", "1234567", "123456789", "12ab-5678", "1234--5678"}) {
+        for (String invalid : new String[]{"", "123", "12345", "12a3", "01-23", " 0123"}) {
             rejected(() -> com.nemesis.viewer.LanPairingClient.normalizePin(invalid));
         }
         rejected(() -> new ProductConnection("10.1.0.2", "8769", "", ""));

@@ -10,11 +10,17 @@ import java.net.InetSocketAddress;
 import java.nio.file.Files;
 import java.nio.file.Paths;
 import java.security.KeyStore;
+import java.security.cert.X509Certificate;
+import java.security.cert.CertificateFactory;
+import java.io.ByteArrayInputStream;
 import java.util.Arrays;
 import java.util.concurrent.atomic.AtomicInteger;
 import javax.net.ssl.KeyManagerFactory;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLHandshakeException;
+import javax.net.ssl.X509TrustManager;
+import java.security.cert.CertificateException;
+import java.util.Collections;
 
 public final class LanOfferClientTest {
     private interface Attempt { void run() throws Exception; }
@@ -51,6 +57,18 @@ public final class LanOfferClientTest {
         tls.init(keys.getKeyManagers(), null, null);
         HttpsServer server = HttpsServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.setHttpsConfigurator(new HttpsConfigurator(tls));
+        KeyManagerFactory otherKeys = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm());
+        otherKeys.init(unrelated, password);
+        SSLContext wrongTls = SSLContext.getInstance("TLS");
+        wrongTls.init(otherKeys.getKeyManagers(), null, null);
+        HttpsServer wrongHost = HttpsServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        wrongHost.setHttpsConfigurator(new HttpsConfigurator(wrongTls));
+        AtomicInteger wrongHostHits = new AtomicInteger();
+        wrongHost.createContext("/", exchange -> {
+            wrongHostHits.incrementAndGet();
+            exchange.sendResponseHeaders(400, -1);
+            exchange.close();
+        });
         String origin = "https://127.0.0.1:" + server.getAddress().getPort();
         String endpoint = origin + "/v1/offer";
         String bearer = "A".repeat(43);
@@ -91,14 +109,14 @@ public final class LanOfferClientTest {
                     pairSourceBoundHits.incrementAndGet();
                 }
                 String body = new String(exchange.getRequestBody().readAllBytes(), "UTF-8");
-                byte[] answer = "{\"schema\":1,\"device_id\":\"AAAAAAAAAAAAAAAAAAAAAA\",\"credential\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\",\"client_type\":\"gen5w\"}"
+                byte[] answer = "{\"schema\":1,\"device_id\":\"AAAAAAAAAAAAAAAAAAAAAA\",\"credential\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\"}"
                         .getBytes("UTF-8");
                 int status = 200;
                 if (!origin.equals(exchange.getRequestHeaders().getFirst("Origin")) ||
                         exchange.getRequestHeaders().getFirst("Authorization") != null ||
                         !"application/json".equals(exchange.getRequestHeaders().getFirst("Content-Type")) ||
                         !"no-store".equals(exchange.getRequestHeaders().getFirst("Cache-Control")) ||
-                        !"{\"schema\":1,\"pin\":\"48279163\",\"client_type\":\"gen5w\"}".equals(body)) status = 401;
+                        !"{\"pin\":\"0123\"}".equals(body)) status = 401;
                 exchange.getResponseHeaders().set("Content-Type", "application/json");
                 exchange.getResponseHeaders().set("Cache-Control", "no-store");
                 exchange.sendResponseHeaders(status, answer.length);
@@ -108,6 +126,7 @@ public final class LanOfferClientTest {
             }
         });
         server.start();
+        wrongHost.start();
         try {
             String sdp = "v=0\r\n\"\\";
             LanOfferClient client = new LanOfferClient(endpoint, bearer, trust, "127.0.0.1", null);
@@ -142,9 +161,40 @@ public final class LanOfferClientTest {
             if (hits.get() != 3) throw new AssertionError("Mismatched route sent an offer");
             if (hits.get() != 3) throw new AssertionError("Wrong canonical bearer did not reach server");
             Discovery.NetworkRoute loopbackRoute = loopbackRoute("127.0.0.1");
+            Discovery.NetworkRoute changedRoute = loopbackRoute("127.0.0.2");
+            int beforeCertificate = pairHits.get();
+            X509Certificate candidate = LanPairingClient.fetchSenderCertificate("127.0.0.1",
+                    server.getAddress().getPort(), loopbackRoute, (host, name) -> loopbackRoute);
+            if (!candidate.equals(identity.getCertificate("local")) || pairHits.get() != beforeCertificate) {
+                throw new AssertionError("Certificate fetch sent a request or returned the wrong leaf");
+            }
+            AtomicInteger delegated = new AtomicInteger();
+            X509TrustManager permissiveFixture = new X509TrustManager() {
+                public X509Certificate[] getAcceptedIssuers() { return new X509Certificate[0]; }
+                public void checkClientTrusted(X509Certificate[] chain, String auth) throws CertificateException {
+                    throw new CertificateException("not a client");
+                }
+                public void checkServerTrusted(X509Certificate[] chain, String auth) { delegated.incrementAndGet(); }
+            };
+            X509TrustManager pinned = LanOfferClient.exactLeafTrust(permissiveFixture,
+                    Collections.singletonList(candidate.getEncoded()));
+            pinned.checkServerTrusted(new X509Certificate[]{candidate}, "RSA");
+            X509Certificate different = (X509Certificate) unrelated.getCertificate("local");
+            rejects(CertificateException.class, () -> pinned.checkServerTrusted(new X509Certificate[]{different}, "RSA"));
+            if (delegated.get() != 1) throw new AssertionError("Unpinned leaf reached the trust delegate");
+            String pem = LanPairingClient.certificatePem(candidate);
+            if (!candidate.equals(CertificateFactory.getInstance("X.509").generateCertificate(
+                    new ByteArrayInputStream(pem.getBytes("US-ASCII"))))) {
+                throw new AssertionError("Public certificate PEM did not round trip");
+            }
+            rejects(IOException.class, () -> LanPairingClient.fetchSenderCertificate("127.0.0.1",
+                    wrongHost.getAddress().getPort(), loopbackRoute, (host, name) -> loopbackRoute));
+            if (wrongHostHits.get() != 0) throw new AssertionError("Wrong SAN received an HTTP request");
+            rejects(IOException.class, () -> LanPairingClient.fetchSenderCertificate("127.0.0.1",
+                    server.getAddress().getPort(), loopbackRoute, (host, name) -> changedRoute));
             LanPairingClient pairing = pairing(origin + "/v1/pair", trust, loopbackRoute,
                     (host, name) -> loopbackRoute);
-            LanPairingClient.Result paired = pairing.pair("4827-9163");
+            LanPairingClient.Result paired = pairing.pair("0123");
             if (!"AAAAAAAAAAAAAAAAAAAAAA".equals(paired.deviceId) ||
                     !"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA".equals(paired.credential) || pairHits.get() != 1) {
                 throw new AssertionError("PIN pairing response did not pass canonical validation");
@@ -156,7 +206,7 @@ public final class LanOfferClientTest {
                     loopbackRoute, (host, name) -> loopbackRoute));
             rejects(IllegalArgumentException.class, () -> new LanPairingClient(origin + "/v1/pair", trust, null));
             rejects(SSLHandshakeException.class, () -> pairing(origin + "/v1/pair", otherTrust,
-                    loopbackRoute, (host, name) -> loopbackRoute).pair("48279163"));
+                    loopbackRoute, (host, name) -> loopbackRoute).pair("0123"));
             rejects(IllegalArgumentException.class, () -> pairing(origin.replace("127.0.0.1", "localhost")
                     + "/v1/pair", trust, loopbackRoute, (host, name) -> loopbackRoute));
             if (pairHits.get() != 1) throw new AssertionError("Untrusted pairing request reached the handler");
@@ -164,11 +214,10 @@ public final class LanOfferClientTest {
                 throw new AssertionError("PIN exchange did not bind to the selected local route");
             }
 
-            Discovery.NetworkRoute changedRoute = loopbackRoute("127.0.0.2");
             int beforeChangedRoute = pairHits.get();
             LanPairingClient staleRoutePairing = pairing(origin + "/v1/pair", trust, loopbackRoute,
                     (host, name) -> changedRoute);
-            rejects(IOException.class, () -> staleRoutePairing.pair("48279163"));
+            rejects(IOException.class, () -> staleRoutePairing.pair("0123"));
             if (pairHits.get() != beforeChangedRoute) {
                 throw new AssertionError("Changed route sent a PIN request");
             }
@@ -177,7 +226,7 @@ public final class LanOfferClientTest {
             LanPairingClient movedDuringPairing = pairing(origin + "/v1/pair", trust, loopbackRoute,
                     (host, name) -> routeChecks.incrementAndGet() == 1 ? loopbackRoute : changedRoute);
             int beforeResponseRouteChange = pairHits.get();
-            rejects(IOException.class, () -> movedDuringPairing.pair("48279163"));
+            rejects(IOException.class, () -> movedDuringPairing.pair("0123"));
             if (pairHits.get() != beforeResponseRouteChange + 1) {
                 throw new AssertionError("Expected one authenticated local request before post-response route check");
             }
@@ -187,6 +236,7 @@ public final class LanOfferClientTest {
             }
             System.out.println("LanOfferClientTest: PASS");
         } finally {
+            wrongHost.stop(0);
             server.stop(0);
         }
     }

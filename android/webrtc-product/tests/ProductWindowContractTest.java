@@ -23,7 +23,7 @@ public final class ProductWindowContractTest {
                 "app root must not insert top inset padding into the product layout");
         reject(activity, "AlertDialog", "use the shared MICI sheet");
         require(activity.contains("FLAG_SECURE"), "keep enrollment private");
-        reject(activity, "FLAG_FULLSCREEN", "app must not hide the system status bar");
+        require(activity.contains("WindowManager.LayoutParams.FLAG_FULLSCREEN"), "Activity fullscreen required");
         reject(activity, "SYSTEM_UI_FLAG_IMMERSIVE", "app must not force immersive mode");
         reject(activity, "SYSTEM_UI_FLAG_FULLSCREEN", "app must not hide OEM/system UI");
         reject(activity, "FLAG_LAYOUT_FULLSCREEN", "app must not draw over the system status bar");
@@ -60,14 +60,12 @@ public final class ProductWindowContractTest {
                 "only global startup pacing may block a later thumbnail");
         require(activity.contains("private void detachVideo() {\n        cancelScheduledReconcile();"),
                 "detach must cancel the pending retry");
-        require(activity.contains("certificate.setVisibility(View.GONE)")
-                        && activity.contains("Enter certificate manually"),
-                "first-use pairing must keep the large PEM editor out of the way while preserving an explicit fallback");
-        require(activity.contains("picker.setType(\"*/*\")")
-                        && activity.contains("picker.putExtra(Intent.EXTRA_LOCAL_ONLY, true)")
-                        && activity.contains("isLocalEnrollmentDocument(uri)")
-                        && activity.contains("ViewerEnrollmentFile.parse(content)"),
-                "enrollment import must not depend on a provider's JSON MIME label and must remain local and schema-validated");
+        require(activity.contains("Discovery.discoverAll(") && activity.contains("fetchSenderCertificate(")
+                && activity.contains("digits.length() == 4"), "automatic discovery and four-digit keypad required");
+        reject(activity, "ACTION_OPEN_DOCUMENT", "do not require a document picker");
+        reject(activity, "EditText", "do not require a keyboard");
+        require(activity.contains("addIconButton(BACK") && activity.contains("addIconButton(SETTINGS")
+                && activity.split("addIconButton", -1).length == 4, "only two rail controls");
         System.out.println("PRODUCT_WINDOW_CONTRACT_PASS");
     }
 

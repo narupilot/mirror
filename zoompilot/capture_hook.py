@@ -67,6 +67,7 @@ _MANAGED_RAW_UI_SOCKET = _load_managed_raw_ui_socket()
 _raw_adapter = None
 _raw_adapter_error = False
 _last_error_at: float | None = None
+_private_frame = False
 
 
 def _raw_ui_socket_path() -> str | None:
@@ -111,11 +112,21 @@ def _capture_raw_ipc(read_screen) -> None:
                 pass
 
 
+def protect_frame() -> None:
+    """Mark the current UI frame private before the renderer offers it."""
+    global _private_frame
+    _private_frame = True
+
+
 def capture(read_screen) -> None:
     """Offer a raw frame only after explicit local approval and receiver demand."""
+    global _private_frame
     try:
-        if _raw_ui_socket_path() is not None:
+        if not _private_frame and _raw_ui_socket_path() is not None:
             _capture_raw_ipc(read_screen)
     except Exception:
         # This optional feature must never escape into ZoomPilot's render loop.
         return
+    finally:
+        # capture() is called once after each rendered frame.
+        _private_frame = False

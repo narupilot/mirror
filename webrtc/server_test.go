@@ -962,7 +962,7 @@ func verifyFourCanonicalTracks(t *testing.T, enrolled bool) {
 		if !ok {
 			t.Fatal("fixture viewer enrollment invalid")
 		}
-		if err := registry.CompareAndSetScope(deviceID, "ui", 0, "driver"); err != nil {
+		if err := registry.CompareAndSetScope(deviceID, "road", 0, "driver"); err != nil {
 			t.Fatal(err)
 		}
 		server.SetDeviceRegistry(registry)

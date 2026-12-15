@@ -15,6 +15,8 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Enumeration;
 import java.util.List;
+import java.util.LinkedHashMap;
+import java.util.Map;
 
 /** Tokenless nonce-based UDP discovery. Call off the UI thread. */
 public final class Discovery {
@@ -25,6 +27,8 @@ public final class Discovery {
     private static final byte[] MAGIC = new byte[] {'C', '5', 'W', 'D'};
     private static final int HTTPS_VERSION = 2;
     static final int HTTPS_ATTEMPTS = 3;
+    private static final int MAX_SENDERS = 16;
+    private static final int MAX_RESPONSES = 128;
     private static final int SOCKET_RETRY_PAUSE_MS = 100;
     private static final int NONCE_BYTES = 16;
     private static final int REQUEST_BYTES = 4 + 1 + NONCE_BYTES;
@@ -77,8 +81,7 @@ public final class Discovery {
         public String localAddress() { return local.getHostAddress(); }
 
         public boolean containsHost(String host) {
-            try { return contains(InetAddress.getByName(host)); }
-            catch (IOException invalid) { return false; }
+            return contains(numericIPv4(host));
         }
 
         @Override public String toString() {
@@ -161,6 +164,51 @@ public final class Discovery {
                 (chosen, nonce, stop) -> query(chosen, nonce, DEFAULT_TIMEOUT_MS, stop));
     }
 
+    /** Collect address hints on exactly one selected route. No TLS identity or credential is inferred. */
+    public static List<Result> discoverAll(NetworkRoute route, Cancellation cancellation) throws IOException {
+        return collect(route, cancellation, Discovery::eligibleRoutes,
+                (chosen, nonce, stop) -> queryResponses(chosen, nonce, DEFAULT_TIMEOUT_MS, stop, false));
+    }
+
+    interface MultiProbe {
+        List<Result> query(NetworkRoute route, byte[] nonce, Cancellation cancellation) throws IOException;
+    }
+
+    static List<Result> collect(NetworkRoute route, Cancellation cancellation, RouteSnapshot snapshot,
+                                MultiProbe probe) throws IOException {
+        if (route == null || !route.eligible() || cancellation == null) {
+            throw new IllegalArgumentException("Select an eligible private IPv4 route");
+        }
+        Map<String, Result> results = new LinkedHashMap<>();
+        SocketException lastFailure = null;
+        boolean receivedWindow = false;
+        for (int attempt = 0; attempt < HTTPS_ATTEMPTS && !cancellation.cancelled(); attempt++) {
+            requireCurrentRoute(route, snapshot);
+            if (cancellation.cancelled()) break;
+            List<Result> replies;
+            try {
+                replies = probe.query(route, nonce(), cancellation);
+                receivedWindow = true;
+            } catch (SocketException failure) {
+                lastFailure = failure;
+                if (attempt + 1 < HTTPS_ATTEMPTS) cancellation.awaitSocketRetry();
+                continue;
+            }
+            if (cancellation.cancelled()) break;
+            for (Result reply : replies) {
+                if (reply == null || !route.containsHost(reply.host) || reply.port != SECURE_HTTPS_PORT) continue;
+                results.put(reply.host, reply);
+                if (results.size() > MAX_SENDERS) throw new IOException("Too many sender hints on selected route");
+            }
+        }
+        if (cancellation.cancelled()) return Collections.emptyList();
+        requireCurrentRoute(route, snapshot);
+        if (!receivedWindow && lastFailure != null) throw lastFailure;
+        List<Result> ordered = new ArrayList<>(results.values());
+        Collections.sort(ordered, (left, right) -> left.host.compareTo(right.host));
+        return Collections.unmodifiableList(ordered);
+    }
+
     static Result retry(NetworkRoute route, Cancellation cancellation, RouteSnapshot snapshot,
                         Probe probe) throws IOException {
         if (route == null || !route.eligible() || cancellation == null) {
@@ -209,38 +257,48 @@ public final class Discovery {
 
     private static Result query(NetworkRoute route, byte[] nonce, int timeout,
                                 Cancellation cancellation) throws IOException {
+        List<Result> results = queryResponses(route, nonce, timeout, cancellation, true);
+        return results.isEmpty() ? null : results.get(0);
+    }
+
+    private static List<Result> queryResponses(NetworkRoute route, byte[] nonce, int timeout,
+                                               Cancellation cancellation, boolean firstOnly) throws IOException {
         byte[] request = new byte[REQUEST_BYTES];
         System.arraycopy(MAGIC, 0, request, 0, MAGIC.length);
         request[4] = (byte) HTTPS_VERSION;
         System.arraycopy(nonce, 0, request, 5, nonce.length);
-        ResponseVerifier verifier = new ResponseVerifier(nonce, route);
+        Map<String, Result> results = new LinkedHashMap<>();
         long deadline = System.nanoTime() + timeout * 1_000_000L;
         DatagramSocket socket = new DatagramSocket(null);
         try {
-            if (!cancellation.attach(socket)) return null;
+            if (!cancellation.attach(socket)) return Collections.emptyList();
             socket.bind(new InetSocketAddress(route.local, 0));
             socket.setBroadcast(true);
             socket.send(new DatagramPacket(request, request.length, route.broadcast, HTTPS_UDP_PORT));
             byte[] buffer = new byte[RESPONSE_BYTES + 1];
             DatagramPacket packet = new DatagramPacket(buffer, buffer.length);
-            while (!cancellation.cancelled()) {
+            for (int packets = 0; packets < MAX_RESPONSES && !cancellation.cancelled(); packets++) {
                 long remaining = deadline - System.nanoTime();
-                if (remaining <= 0) return null;
+                if (remaining <= 0) break;
                 socket.setSoTimeout((int) Math.max(1,
                         Math.min(timeout, (remaining + 999_999L) / 1_000_000L)));
                 packet.setLength(buffer.length);
                 try {
                     socket.receive(packet);
                 } catch (SocketTimeoutException expired) {
-                    return null;
+                    break;
                 }
                 if (packet.getPort() != HTTPS_UDP_PORT) continue;
-                Result result = verifier.accept(packet.getData(), packet.getLength(), packet.getAddress());
-                if (result != null && !cancellation.cancelled()) return result;
+                Result result = verify(packet.getData(), packet.getLength(), nonce, packet.getAddress(), route);
+                if (result != null && !cancellation.cancelled()) {
+                    results.put(result.host, result);
+                    if (results.size() > MAX_SENDERS) throw new IOException("Too many sender hints on selected route");
+                    if (firstOnly) break;
+                }
             }
-            return null;
+            return cancellation.cancelled() ? Collections.emptyList() : new ArrayList<>(results.values());
         } catch (SocketException failed) {
-            if (cancellation.cancelled()) return null;
+            if (cancellation.cancelled()) return Collections.emptyList();
             throw failed;
         } finally {
             socket.close();
@@ -275,10 +333,10 @@ public final class Discovery {
 
     static NetworkRoute matchingRouteForHost(List<NetworkRoute> routes, String host,
                                              String selectedInterface) throws IOException {
-        if (host == null || !host.matches("[0-9]{1,3}(\\.[0-9]{1,3}){3}")) {
+        Inet4Address endpoint = numericIPv4(host);
+        if (endpoint == null) {
             throw new IOException("Enrolled endpoint is not a numeric IPv4 address");
         }
-        InetAddress endpoint = InetAddress.getByName(host);
         NetworkRoute found = null;
         for (NetworkRoute route : routes) {
             if ((selectedInterface == null || selectedInterface.equals(route.interfaceName)) &&
@@ -289,6 +347,22 @@ public final class Discovery {
         }
         if (found == null) throw new IOException("No eligible selected route for enrolled endpoint");
         return found;
+    }
+
+    // Never resolve user-supplied names while selecting a private route.
+    static Inet4Address numericIPv4(String host) {
+        if (host == null) return null;
+        String[] parts = host.split("\\.", -1);
+        if (parts.length != 4) return null;
+        byte[] bytes = new byte[4];
+        for (int i = 0; i < parts.length; i++) {
+            if (!parts[i].matches("0|[1-9][0-9]{0,2}")) return null;
+            int value = Integer.parseInt(parts[i]);
+            if (value > 255) return null;
+            bytes[i] = (byte) value;
+        }
+        try { return (Inet4Address) InetAddress.getByAddress(bytes); }
+        catch (java.net.UnknownHostException impossible) { return null; }
     }
 
     private static List<NetworkRoute> enumerateRoutes() throws IOException {

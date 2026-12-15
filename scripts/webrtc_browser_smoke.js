@@ -265,8 +265,9 @@ async function testLANViewer() {
   }
   const pinFile = process.env.COMMA_LAN_FIXTURE_DIR;
   if (!pinFile || !path.isAbsolute(pinFile)) throw new Error('synthetic pairing fixture path missing');
+  const files = pinFile;
   const pin = (await fs.readFile(path.join(pinFile, 'pair_pin'), 'utf8')).trim();
-  if (!/^[0-9]{8}$/.test(pin)) throw new Error('synthetic pairing fixture PIN is malformed');
+  if (!/^[0-9]{4}$/.test(pin)) throw new Error('synthetic pairing fixture PIN is malformed');
   const wrongPin = (pin[0] === '0' ? '1' : '0') + pin.slice(1);
   console.log('LAN_BROWSER_PHASE reject incorrect one-time PIN');
   await connect(wrongPin);
@@ -298,48 +299,10 @@ async function testLANViewer() {
     console.log(`LAN_BROWSER_DIAGNOSTIC ui_playback ${JSON.stringify(snapshot)}`);
     throw error;
   }
-  await evaluate("window.__scopeTestUITrack = document.querySelector('[data-feed=ui]').srcObject.getVideoTracks()[0]");
-  console.log('LAN_BROWSER_PHASE deny road thumbnails for the default UI-only device');
+  console.log('LAN_BROWSER_PHASE receive authorized road thumbnails');
   await evaluate("document.querySelector('#previews').click()");
-  await until(`window.__lanOffers.filter(item =>
-      (item.feeds?.[0]?.id === 'wide' || item.feeds?.[0]?.id === 'narrow') && item.status === 403).length === 2
-      && window.__lanColor('ui',0)
-      && document.querySelector('[data-feed=ui]').srcObject?.getVideoTracks()[0]?.readyState === 'live'`,
-    'UI-only permission did not deny both road feeds while preserving UI playback');
-  const files = process.env.COMMA_LAN_FIXTURE_DIR;
-  if (!files || !path.isAbsolute(files)) throw new Error('fixture directory missing');
-  await fs.writeFile(path.join(files, 'grant-road'), '', {flag: 'wx', mode: 0o600});
-  console.log('LAN_BROWSER_PHASE wait for owner-local road-scope compare-and-set');
-  const grantDeadline = Date.now() + 10000;
-  let granted = false;
-  while (Date.now() < grantDeadline) {
-    try {
-      const info = await fs.stat(path.join(files, 'road-granted'));
-      granted = info.isFile() && (info.mode & 0o077) === 0;
-      if (granted) break;
-    } catch (error) {
-      if (error.code !== 'ENOENT') throw error;
-    }
-    await new Promise(resolve => setTimeout(resolve, 50));
-  }
-  if (!granted) throw new Error('owner-local road permission update did not complete');
-  // A denied feed is terminal for that attempt. Toggle only the preview
-  // subscription so it retries with the newly granted owner policy; UI stays
-  // primary and connected throughout.
-  await evaluate("document.querySelector('#previews').click()");
-  await evaluate("document.querySelector('#previews').click()");
-  console.log('LAN_BROWSER_PHASE receive road thumbnails after explicit owner grant');
   await until("window.__lanColor('ui',0) && window.__lanColor('wide',1) && window.__lanColor('narrow',2)",
-    'explicitly authorized road secondary feeds did not decode');
-  if (!await evaluate(`window.__lanColor('ui',0)
-      && document.querySelector('[data-feed=ui]').srcObject.getVideoTracks()[0] === window.__scopeTestUITrack
-      && window.__scopeTestUITrack.readyState === 'live'
-      && window.__lanOffers.filter(item => item.feeds?.[0]?.id === 'wide' && item.status === 403).length === 1
-      && window.__lanOffers.filter(item => item.feeds?.[0]?.id === 'narrow' && item.status === 403).length === 1
-      && window.__lanOffers.some(item => item.feeds?.[0]?.id === 'wide' && item.status === 200)
-      && window.__lanOffers.some(item => item.feeds?.[0]?.id === 'narrow' && item.status === 200)`)) {
-    throw new Error('road grant did not preserve the original UI session and retry only denied feeds');
-  }
+    'authorized road secondary feeds did not decode');
   lanPhase('keep UI primary when previews are clicked');
   await evaluate(`window.__uiTrack = document.querySelector('[data-feed=ui]').srcObject.getVideoTracks()[0];
     window.__narrowTrack = document.querySelector('[data-feed=narrow]').srcObject.getVideoTracks()[0];
@@ -373,6 +336,29 @@ async function testLANViewer() {
       && !document.querySelector('[data-feed=driver]')`)) {
     throw new Error('LAN session or feed policy mismatch');
   }
+  console.log('LAN_BROWSER_PHASE revoke the paired viewer through owner-local MICI');
+  await fs.writeFile(path.join(files, 'revoke-viewer'), '', {flag: 'wx', mode: 0o600});
+  const revokeDeadline = Date.now() + 10000;
+  let revoked = false;
+  while (Date.now() < revokeDeadline) {
+    try {
+      const receipt = await fs.stat(path.join(files, 'viewer-revoked'));
+      revoked = receipt.isFile() && (receipt.mode & 0o077) === 0;
+      if (revoked) break;
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+    }
+    await new Promise(resolve => setTimeout(resolve, 50));
+  }
+  if (!revoked) throw new Error('owner-local viewer revocation receipt missing');
+  // Force a fresh authorized-offer check rather than depending on browser ICE
+  // failure timers to notice the sender closing an existing peer.
+  await evaluate(`(() => { const previews = document.querySelector('#previews');
+    if (previews.checked) previews.click();
+    if (!previews.checked) previews.click(); })()`);
+  await until(`document.querySelector('#status')?.textContent.startsWith('Access rejected')
+      && ![...document.querySelectorAll('video')].some(v => v.srcObject)`,
+    'revoked viewer did not clear its media and authorization');
   console.log('LAN_BROWSER_PHASE disconnect and clear viewer state');
   await evaluate("document.querySelector('#disconnect').click()");
   if (!await evaluate(`window.__mirrorPeers.every(p => p.connectionState === 'closed')

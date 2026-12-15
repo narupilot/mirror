@@ -119,7 +119,12 @@ public final class ViewerSession {
 
     private synchronized void failed(long attempt, Throwable error) {
         if (epoch != attempt) return;
-        if (isFeedUnavailable(error)) {
+        if (error instanceof LanOfferClient.OfferRejectedException &&
+                ((LanOfferClient.OfferRejectedException) error).status == 423) {
+            detach();
+            clear();
+            changeState("sharing_off");
+        } else if (isFeedUnavailable(error)) {
             // Keep this tile covered and retry only this feed with the same
             // bounded backoff used for transport loss. A source/capacity 503
             // can clear when the sender's demand changes.

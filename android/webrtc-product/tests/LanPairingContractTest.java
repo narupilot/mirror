@@ -6,19 +6,22 @@ import java.util.Arrays;
 
 public final class LanPairingContractTest {
     public static void main(String[] args) throws Exception {
-        String request = new String(LanPairingClient.pairingRequest("4827-9163"), StandardCharsets.UTF_8);
-        check("{\"schema\":1,\"pin\":\"48279163\",\"client_type\":\"gen5w\"}".equals(request),
-                "Gen5W request must explicitly identify its enrollment class");
-        rejectRequest("1234567");
+        String request = new String(LanPairingClient.pairingRequest("0123"), StandardCharsets.UTF_8);
+        check("{\"pin\":\"0123\"}".equals(request), "PIN request preserves leading zero");
+        rejectRequest("123");
+        rejectRequest("01234");
+        rejectRequest("01-23");
 
         String credential = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
         String good = "{\"schema\":1,\"device_id\":\"AAAAAAAAAAAAAAAAAAAAAA\",\"credential\":\"" +
-                credential + "\",\"client_type\":\"gen5w\"}";
+                credential + "\"}";
         LanPairingClient.Result result = LanPairingClient.parsePairingResponse(
                 good.getBytes(StandardCharsets.US_ASCII));
-        check("gen5w".equals(result.clientType), "Gen5W response class must be verified");
-        rejectResponse(good.replace("gen5w", "browser"));
-        rejectResponse(good.replace(",\"client_type\":\"gen5w\"", ""));
+        check("AAAAAAAAAAAAAAAAAAAAAA".equals(result.deviceId) && credential.equals(result.credential),
+                "paired device and credential must be verified");
+        rejectResponse(good.replace("\"schema\":1", "\"schema\":2"));
+        rejectResponse(good.substring(0, good.length() - 1) + ",\"client_type\":\"gen5w\"}");
+        rejectResponse(good.replace(credential, "A"));
         rejectResponse(good.substring(0, good.length() - 1) + ",\"extra\":true}");
         char[] padding = new char[1025];
         Arrays.fill(padding, ' ');

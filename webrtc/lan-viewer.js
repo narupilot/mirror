@@ -1,12 +1,12 @@
 (() => {
   'use strict';
-  const feeds = { ui: 'Comma UI', wide: 'Wide Road', narrow: 'Narrow Road', driver: 'Driver Monitoring' };
+  const feeds = { ui: 'Comma UI', wide: 'Wide Road', narrow: 'Narrow Road' };
   const $ = id => document.getElementById(id);
   const slots = new Map();
   const pinInput = $('access-code');
-  const driverPreview = $('driver-preview');
   const primaryFeed = 'ui';
   let token = '';
+  let pairing = null;
   let focus = false;
   const maxAnswerBytes = 256 * 1024;
   const freshnessMs = 1500;
@@ -26,7 +26,7 @@
     caption.textContent = label;
     state.className = 'empty';
     cell.append(video, state, caption);
-    if (id !== 'driver') $(id === primaryFeed ? 'stage' : 'tiles').append(cell);
+    $(id === primaryFeed ? 'stage' : 'tiles').append(cell);
     slots.set(id, {id, cell, video, state, failures: 0});
   }
 
@@ -52,16 +52,18 @@
   }
 
   function disconnect(message) {
+    const pending = pairing;
+    pairing = null;
+    pending?.abort();
     token = '';
     pinInput.value = '';
     $('connect').disabled = false;
+    $('connect').textContent = 'Pair and connect';
     $('disconnect').disabled = true;
-    driverPreview.checked = false;
-    driverPreview.disabled = true;
-    syncDriverTile();
     for (const slot of slots.values()) {
       stopAttempt(slot);
       slot.failures = 0;
+      slot.paused = false;
       status(slot, slot.id === primaryFeed ? 'Not connected' : 'Preview off');
     }
     $('status').textContent = message;
@@ -69,26 +71,18 @@
 
   function desiredProfile(id) {
     if (!token || document.hidden) return null;
-    if (id === 'driver' && !driverPreview.checked) return null;
+    if (!Object.hasOwn(feeds, id)) return null;
     return id === primaryFeed ? 'primary' : ($('previews').checked && !focus ? 'secondary' : null);
   }
 
-  function syncDriverTile() {
-    const tiles = $('tiles');
-    const tile = slots.get('driver').cell;
-    tiles.classList.toggle('driver-preview', driverPreview.checked);
-    if (driverPreview.checked && !tile.isConnected) tiles.append(tile);
-    else if (!driverPreview.checked) tile.remove();
-  }
-
   function reconcile() {
-    syncDriverTile();
     for (const [id, slot] of slots) {
       const profile = desiredProfile(id);
       if (profile !== slot.profile) {
         stopAttempt(slot);
         slot.profile = profile;
         slot.failures = 0;
+        slot.paused = false;
       }
       if (!profile) status(slot, id === primaryFeed ? 'Not connected' : 'Preview off');
     }
@@ -171,10 +165,10 @@
         json += decoder.decode(value, {stream: true});
       }
       const value = JSON.parse(json + decoder.decode());
-      if (!value || Object.keys(value).sort().join(',') !== 'client_type,credential,device_id,schema' ||
+      if (!value || Object.keys(value).sort().join(',') !== 'credential,device_id,schema' ||
           value.schema !== 1 || typeof value.device_id !== 'string' ||
           !/^[A-Za-z0-9_-]{21}[AQgw]$/.test(value.device_id) || typeof value.credential !== 'string' ||
-          !/^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/.test(value.credential) || value.client_type !== 'browser') {
+          !/^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/.test(value.credential)) {
         throw new Error('Invalid pairing response');
       }
       return value;
@@ -250,8 +244,7 @@
           clearTimeout(attempt.expiry);
           attempt.expiry = setTimeout(() => {
             if (!active()) return;
-            if (slot.id === 'driver') retry(slot, attempt);
-            else status(slot, 'Feed unavailable · waiting for fresh frames');
+            status(slot, 'Feed unavailable · waiting for fresh frames');
           }, freshnessMs);
           attempt.frameCallback = slot.video.requestVideoFrameCallback(presented);
         };
@@ -264,8 +257,7 @@
           status(slot, 'Waiting for video');
           attempt.expiry = setTimeout(() => {
             if (!active()) return;
-            if (slot.id === 'driver') retry(slot, attempt);
-            else status(slot, 'Feed unavailable · waiting for fresh frames');
+            status(slot, 'Feed unavailable · waiting for fresh frames');
           }, freshnessMs);
         } else if (['disconnected', 'failed', 'closed'].includes(peer.connectionState)) {
           retry(slot, attempt);
@@ -287,10 +279,17 @@
           disconnect('Access rejected · enter the current sender code');
           return;
         }
+        if (response.status === 423) {
+          stopAttempt(slot);
+          slot.paused = true;
+          slot.failures = 4;
+          status(slot, 'Sender mirroring disabled · retry when enabled');
+          $('connect').textContent = 'Retry connection';
+          $('connect').disabled = false;
+          return;
+        }
         if (response.status === 403) {
-          rejectFeedAttempt(slot, attempt, slot.id === 'driver'
-            ? 'Driver view requires sender permission and local consent'
-            : 'Feed access denied · check sender permissions');
+          rejectFeedAttempt(slot, attempt, 'Feed access denied · check sender permissions');
           return;
         }
         if (!response.ok) throw new Error('Offer rejected');
@@ -311,43 +310,60 @@
   }
 
   $('connect').addEventListener('click', async () => {
+    if (token) {
+      $('connect').disabled = true;
+      $('connect').textContent = 'Pair and connect';
+      for (const slot of slots.values()) {
+        if (slot.paused) {
+          slot.paused = false;
+          slot.failures = 0;
+        }
+      }
+      reconcile();
+      return;
+    }
     const supplied = pinInput.value;
     disconnect("Enter the sender's pairing PIN");
     if (!window.isSecureContext || !window.RTCPeerConnection ||
         !('requestVideoFrameCallback' in HTMLVideoElement.prototype)) {
       $('status').textContent = 'This viewer requires trusted HTTPS and a compatible browser';
-    } else if (!/^[0-9]{4}-?[0-9]{4}$/.test(supplied)) {
-      $('status').textContent = 'Enter the eight-digit pairing PIN';
+    } else if (!/^[0-9]{4}$/.test(supplied)) {
+      $('status').textContent = 'Enter the four-digit pairing PIN';
     } else {
-      const pin = supplied.replace('-', '');
+      const pin = supplied;
       $('connect').disabled = true;
       $('status').textContent = 'Pairing over verified HTTPS…';
       const abort = new AbortController();
+      pairing = abort;
       const timeout = setTimeout(() => abort.abort(), 5000);
       try {
         const response = await fetch('/v1/pair', {
           method: 'POST', mode: 'same-origin', credentials: 'omit', redirect: 'error',
           cache: 'no-store', referrerPolicy: 'no-referrer', signal: abort.signal,
           headers: {'Content-Type': 'application/json'},
-          body: JSON.stringify({schema: 1, pin, client_type: 'browser'})
+          body: JSON.stringify({pin})
         });
+        if (pairing !== abort || abort.signal.aborted) return;
         if (response.status === 401 || response.status === 403) {
           $('status').textContent = 'PIN expired, already used, or rejected';
         } else if (!response.ok) {
           $('status').textContent = 'Sender pairing is unavailable';
         } else {
           const enrolled = await readPairing(response);
+          if (pairing !== abort || abort.signal.aborted) return;
           token = enrolled.credential;
-          driverPreview.disabled = false;
           $('disconnect').disabled = false;
           reconcile();
         }
       } catch {
-        $('status').textContent = 'Pairing failed; verify sender trust and try again';
+        if (pairing === abort) $('status').textContent = 'Pairing failed; verify sender trust and try again';
       } finally {
         clearTimeout(timeout);
-        pinInput.value = '';
-        if (!token) $('connect').disabled = false;
+        if (pairing === abort) {
+          pairing = null;
+          pinInput.value = '';
+          if (!token) $('connect').disabled = false;
+        }
       }
     }
   });
@@ -355,10 +371,6 @@
     if (event.key === 'Enter') $('connect').click();
   });
   $('previews').addEventListener('change', reconcile);
-  driverPreview.addEventListener('change', () => {
-    if (driverPreview.checked) $('previews').checked = true;
-    reconcile();
-  });
   $('disconnect').addEventListener('click', () => disconnect('Disconnected'));
   $('fullscreen').addEventListener('click', () => {
     focus = !focus;

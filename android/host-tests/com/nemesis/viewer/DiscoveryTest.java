@@ -27,7 +27,43 @@ public final class DiscoveryTest {
         retriesSocketSetupFailuresWithinTheSameRoute();
         doesNotSuggestSenderIfRouteChangedDuringProbe();
         selectsCurrentRecoveryRouteOnlyOnPreviouslySelectedInterface();
+        collectsDistinctSendersWithoutChangingRoute();
         System.out.println("DiscoveryTest: PASS");
+    }
+
+    private static void collectsDistinctSendersWithoutChangingRoute() throws Exception {
+        Discovery.NetworkRoute wifi = route("wlan0", "192.168.25.2", "192.168.25.255", 24);
+        int[] windows = {0};
+        List<Discovery.Result> found = Discovery.collect(wifi, new Discovery.Cancellation(),
+                () -> Collections.singletonList(wifi), (chosen, nonce, stop) -> {
+            check(chosen == wifi, "all windows stay on the selected route");
+            windows[0]++;
+            byte[] reply = response(nonce, 8769);
+            Discovery.Result first = new Discovery.ResponseVerifier(nonce, chosen).accept(reply, reply.length,
+                    InetAddress.getByName("192.168.25.43"));
+            Discovery.Result second = new Discovery.ResponseVerifier(nonce, chosen).accept(reply, reply.length,
+                    InetAddress.getByName("192.168.25.44"));
+            return Arrays.asList(first, windows[0] == 2 ? second : first);
+        });
+        check(windows[0] == Discovery.HTTPS_ATTEMPTS && found.size() == 2 &&
+                "192.168.25.43".equals(found.get(0).host) && "192.168.25.44".equals(found.get(1).host),
+                "distinct senders survive duplicate replies and multiple windows");
+        Discovery.Cancellation cancelled = new Discovery.Cancellation();
+        check(Discovery.collect(wifi, cancelled, () -> Collections.singletonList(wifi),
+                (chosen, nonce, stop) -> {
+                    stop.cancel();
+                    return found;
+                }).isEmpty(), "cancelled discovery cannot return stale hints");
+        expectIo(() -> Discovery.collect(wifi, new Discovery.Cancellation(), () -> Collections.singletonList(wifi),
+                (chosen, nonce, stop) -> {
+                    List<Discovery.Result> excessive = new ArrayList<>();
+                    byte[] reply = response(nonce, 8769);
+                    for (int i = 20; i < 37; i++) {
+                        excessive.add(new Discovery.ResponseVerifier(nonce, chosen).accept(reply, reply.length,
+                                InetAddress.getByName("192.168.25." + i)));
+                    }
+                    return excessive;
+                }));
     }
 
     private static void selectsCurrentRecoveryRouteOnlyOnPreviouslySelectedInterface() throws Exception {
@@ -45,6 +81,10 @@ public final class DiscoveryTest {
                 "192.168.25.43", null));
         check(selected.containsHost("192.168.25.44"), "same-subnet suggestion accepted");
         check(!selected.containsHost("192.168.26.44"), "different-subnet suggestion rejected");
+        for (String invalid : new String[]{"sender.local", "192.168.025.44", "192.168.25.256", "127.1", ""}) {
+            check(!selected.containsHost(invalid), "noncanonical or named host rejected");
+            expectIo(() -> Discovery.matchingRouteForHost(Arrays.asList(selected), invalid, "wlan0"));
+        }
         check(selected.sameRoute(route("wlan0", "192.168.25.10", "192.168.25.255", 24)),
                 "unchanged Wi-Fi route is stable");
         check("192.168.25.10".equals(selected.localAddress()), "route exports the exact address used for socket binding");

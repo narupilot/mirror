@@ -93,6 +93,15 @@ public final class ViewerSessionTest {
         current = fixture.peer();
         current.frame();
         scheduled = fixture.tasks.size();
+        current.callback.onClosed(new LanOfferClient.OfferRejectedException(423));
+        current.frame();
+        current.lose();
+        fixture.state("sharing_off", false);
+        check(fixture.tasks.size() == scheduled, "owner-disabled sharing must not retry");
+        fixture.session.switchFeed("ui");
+        current = fixture.peer();
+        current.frame();
+        scheduled = fixture.tasks.size();
         current.callback.onClosed(new LanOfferClient.OfferRejectedException(401));
         current.frame();
         current.lose();

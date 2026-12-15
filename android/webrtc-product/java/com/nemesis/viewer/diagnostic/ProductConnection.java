@@ -44,26 +44,21 @@ final class ProductConnection {
     }
 
     static KeyStore trustStore(String certificatePem, String expectedHost) throws Exception {
-        return trustStore(certificatePem, expectedHost, false);
-    }
-
-    static KeyStore trustStoreForEnrollment(String certificatePem, String expectedHost) throws Exception {
-        return trustStore(certificatePem, expectedHost, true);
-    }
-
-    private static KeyStore trustStore(String certificatePem, String expectedHost, boolean newEnrollment)
-            throws Exception {
-        int pemLimit = newEnrollment ? ViewerEnrollmentFile.MAX_PEM_CHARS :
-                ViewerEnrollmentFile.MAX_TRUSTED_PEM_CHARS;
-        if (certificatePem == null || certificatePem.length() > pemLimit ||
-                !certificatePem.matches("-----BEGIN CERTIFICATE-----[\\sA-Za-z0-9+/=]+-----END CERTIFICATE-----")) {
-            throw new IllegalArgumentException("Enter the sender's PEM certificate");
+        if (certificatePem == null || certificatePem.isEmpty() || certificatePem.length() > 16384) {
+            throw new IllegalArgumentException("Invalid sender certificate");
         }
-        if (newEnrollment) ViewerEnrollmentFile.verifyCertificate(certificatePem, expectedHost);
-        else ViewerEnrollmentFile.verifyTrustedCertificate(certificatePem, expectedHost);
         X509Certificate certificate = (X509Certificate) CertificateFactory.getInstance("X.509")
                 .generateCertificate(new ByteArrayInputStream(certificatePem.getBytes("US-ASCII")));
         certificate.checkValidity();
+        java.util.Collection<java.util.List<?>> names = certificate.getSubjectAlternativeNames();
+        if (names == null || names.size() > 254 || !DiagnosticPeer.privateAddress(expectedHost)) {
+            throw new IllegalArgumentException("Invalid sender certificate");
+        }
+        boolean found = false;
+        for (java.util.List<?> name : names) {
+            if (name.size() == 2 && Integer.valueOf(7).equals(name.get(0)) && expectedHost.equals(name.get(1))) found = true;
+        }
+        if (!found) throw new IllegalArgumentException("Sender identity changed");
         KeyStore enrolled = KeyStore.getInstance(KeyStore.getDefaultType());
         enrolled.load(null);
         enrolled.setCertificateEntry("enrolled-sender", certificate);

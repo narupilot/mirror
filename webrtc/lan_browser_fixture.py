@@ -45,29 +45,20 @@ def mici_request(stage, request):
     return value
 
 
-def grant_synthetic_road_scope(stage):
-    """Grant road viewing only to the fixture's single newly paired device."""
+def revoke_synthetic_viewer(stage):
+    """Revoke only the fixture's sole paired viewer through owner-local MICI."""
     status = mici_request(stage, {"schema": 2, "action": "status"})
     devices = status.get("devices")
     if (status.get("ok") is not True or not isinstance(devices, list) or len(devices) != 1
             or not isinstance(devices[0], dict)):
         raise RuntimeError("expected exactly one synthetic paired viewer")
-    device = devices[0]
-    device_id = device.get("id")
-    revision = device.get("policy_revision")
-    if (not isinstance(device_id, str) or len(device_id) != 22
-            or device.get("scope") != "ui" or type(revision) is not int or revision < 0):
-        raise RuntimeError("synthetic viewer was not at the expected UI-only revision")
-    granted = mici_request(stage, {
-        "schema": 2, "action": "set_device_scope", "device_id": device_id,
-        "expected_scope": "ui", "expected_revision": revision, "scope": "road",
-    })
-    updated = granted.get("devices")
-    if (granted.get("ok") is not True or not isinstance(updated, list) or len(updated) != 1
-            or updated[0].get("id") != device_id or updated[0].get("scope") != "road"
-            or updated[0].get("policy_revision") != revision + 1):
-        raise RuntimeError("owner-local synthetic road permission update was rejected")
-    fd = os.open(stage / "road-granted", os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    device_id = devices[0].get("id")
+    if not isinstance(device_id, str) or len(device_id) != 22:
+        raise RuntimeError("synthetic viewer identifier was invalid")
+    revoked = mici_request(stage, {"schema": 2, "action": "revoke_device", "device_id": device_id})
+    if revoked.get("ok") is not True or revoked.get("devices") != []:
+        raise RuntimeError("owner-local synthetic viewer revocation was rejected")
+    fd = os.open(stage / "viewer-revoked", os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
     os.close(fd)
 
 
@@ -83,14 +74,11 @@ def publish(stage):
         }
         started = time.monotonic()
         sequence = 0
-        road_grant_handled = False
+        revoke_handled = False
         while time.monotonic() - started < 180:
-            # The browser first proves that a new UI-only device cannot read
-            # road feeds while its UI session remains live. Only its explicit
-            # test signal reaches this owner-local compare-and-set grant path.
-            if not road_grant_handled and (stage / "grant-road").exists():
-                road_grant_handled = True
-                grant_synthetic_road_scope(stage)
+            if not revoke_handled and (stage / "revoke-viewer").exists():
+                revoke_handled = True
+                revoke_synthetic_viewer(stage)
             sequence += 1
             now = time.monotonic_ns()
             for feed, (config, payload) in frames.items():
@@ -112,10 +100,10 @@ def issue_local_pin(stage):
     response = mici_request(stage, {"schema": 2, "action": "set_enabled", "enabled": True})
     if response.get("ok") is not True or response.get("enabled") is not True:
         raise RuntimeError("synthetic MICI media admission failed")
-    response = mici_request(stage, {"schema": 2, "action": "issue_pairing", "target": "browser"})
+    response = mici_request(stage, {"schema": 2, "action": "issue_pairing"})
     code, ttl = response.get("pair_code"), response.get("pair_expires_seconds")
     if (response.get("ok") is not True or not isinstance(code, str) or
-            len(code) != 8 or not code.isdigit() or not isinstance(ttl, int) or ttl <= 0):
+            len(code) != 4 or not code.isascii() or not code.isdigit() or type(ttl) is not int or ttl != 120):
         raise RuntimeError("synthetic MICI pairing PIN was unavailable")
     fd = os.open(stage / "pair_pin", os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
     with os.fdopen(fd, "w") as output:

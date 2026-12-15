@@ -40,7 +40,6 @@ type miciStatus struct {
 	FeedIngress        []miciFeedIngress         `json:"feed_ingress"`
 	LastError          string                    `json:"last_error"`
 	PairingActive      bool                      `json:"pairing_active"`
-	PairingTarget      string                    `json:"pairing_target"`
 	Devices            []webrtcmirror.DeviceInfo `json:"devices"`
 	PairCode           string                    `json:"pair_code"`
 	PairExpiresSeconds int                       `json:"pair_expires_seconds"`
@@ -64,7 +63,6 @@ type miciRequest struct {
 	ExpectedScope    string  `json:"expected_scope,omitempty"`
 	ExpectedRevision *uint64 `json:"expected_revision,omitempty"`
 	Scope            string  `json:"scope,omitempty"`
-	Target           string  `json:"target,omitempty"`
 }
 
 type miciEnabledFile struct {
@@ -166,7 +164,7 @@ type miciController interface {
 	Enabled() bool
 	SetEnabled(bool) error
 	Status() miciStatus
-	IssuePairing(string) (string, int, error)
+	IssuePairing() (string, int, error)
 	RevokePairing()
 	RevokeDevice(string) error
 	SetDeviceLabel(string, string) error
@@ -223,6 +221,9 @@ func (m *mediaAdmission) SetEnabled(enabled bool) error {
 	if changed && m.server != nil {
 		m.server.SetMediaEnabled(enabled)
 	}
+	if !enabled {
+		return m.clearDriverScopes()
+	}
 	return nil
 }
 
@@ -232,27 +233,6 @@ func (m *mediaAdmission) revokeDriver() {
 			m.driver.RevokeDriver(grant)
 		}
 	}
-}
-
-func (m *mediaAdmission) SetDriverEnabled(enabled bool) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if !enabled {
-		m.revokeDriver()
-		return nil
-	}
-	if !m.enabled || m.driver == nil || m.state == nil || m.state.miciSnapshot().bindAddress == "" {
-		return errors.New("driver sharing requires active LAN media")
-	}
-	if _, ok := m.driver.CurrentDriverGrant(); ok {
-		return nil
-	}
-	var id [16]byte
-	if _, err := rand.Read(id[:]); err != nil {
-		return err
-	}
-	_, err := m.driver.GrantDriver(hex.EncodeToString(id[:]))
-	return err
 }
 
 func (m *mediaAdmission) Status() miciStatus {
@@ -267,7 +247,7 @@ func (m *mediaAdmission) Status() miciStatus {
 		status.Devices = m.devices.List()
 	}
 	if m.pairing != nil {
-		status.PairingActive, status.PairingTarget = m.pairing.Status()
+		status.PairingActive = m.pairing.Active()
 	}
 	if m.state != nil {
 		if m.state.managed {
@@ -288,11 +268,11 @@ func (m *mediaAdmission) Status() miciStatus {
 	return status
 }
 
-func (m *mediaAdmission) IssuePairing(target string) (string, int, error) {
+func (m *mediaAdmission) IssuePairing() (string, int, error) {
 	if m.pairing == nil || m.devices == nil || (m.state != nil && m.state.managed && m.state.miciSnapshot().bindAddress == "") {
 		return "", 0, errors.New("pairing is not configured")
 	}
-	return m.pairing.Issue(target)
+	return m.pairing.Issue()
 }
 
 func (m *mediaAdmission) RevokePairing() {
@@ -302,6 +282,8 @@ func (m *mediaAdmission) RevokePairing() {
 }
 
 func (m *mediaAdmission) RevokeDevice(id string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	if m.devices == nil {
 		return errors.New("device registry is unavailable")
 	}
@@ -311,6 +293,9 @@ func (m *mediaAdmission) RevokeDevice(id string) error {
 	}
 	if revoked && m.server != nil {
 		m.server.CloseDevicePeers(id)
+	}
+	if revoked {
+		m.revokeDriverIfUnused()
 	}
 	return nil
 }
@@ -323,14 +308,38 @@ func (m *mediaAdmission) SetDeviceLabel(id, label string) error {
 }
 
 func (m *mediaAdmission) SetDeviceScope(id, expectedScope string, expectedRevision uint64, scope string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	if m.devices == nil {
 		return errors.New("device registry is unavailable")
 	}
-	if scope == "driver" && (m.state == nil || !m.state.managed) {
-		return errors.New("driver scope requires the managed sender")
+	if scope == "driver" && (!m.enabled || m.driver == nil || m.state == nil ||
+		!m.state.managed || m.state.miciSnapshot().bindAddress == "") {
+		return errors.New("driver scope requires active managed LAN media")
+	}
+	var grantID [16]byte
+	_, grantActive := m.driverGrant()
+	if scope == "driver" && !grantActive {
+		// Never reactivate another device's old consent when opening a new
+		// grant. A failed prior cleanup must be resolved first.
+		for _, device := range m.devices.List() {
+			if device.Scope == "driver" && device.ID != id {
+				return errors.New("previous driver consent must be cleared")
+			}
+		}
+		if _, err := rand.Read(grantID[:]); err != nil {
+			return err
+		}
 	}
 	if err := m.devices.CompareAndSetScope(id, expectedScope, expectedRevision, scope); err != nil {
 		return err
+	}
+	if scope == "driver" && !grantActive {
+		if _, err := m.driver.GrantDriver(hex.EncodeToString(grantID[:])); err != nil {
+			// No driver grant exists, so even a failed rollback stays closed.
+			_ = m.devices.CompareAndSetScope(id, "driver", expectedRevision+1, expectedScope)
+			return errors.New("driver consent could not be opened")
+		}
 	}
 	if m.server != nil {
 		var forbidden []string
@@ -342,6 +351,44 @@ func (m *mediaAdmission) SetDeviceScope(id, expectedScope string, expectedRevisi
 		}
 		if len(forbidden) > 0 {
 			m.server.CloseDeviceFeeds(id, forbidden)
+		}
+	}
+	if scope != "driver" {
+		m.revokeDriverIfUnused()
+	}
+	return nil
+}
+
+func (m *mediaAdmission) driverGrant() (webrtcmirror.DriverGrant, bool) {
+	if m.driver == nil {
+		return webrtcmirror.DriverGrant{}, false
+	}
+	return m.driver.CurrentDriverGrant()
+}
+
+// Called with m.mu held after an owner revokes or narrows a device.
+func (m *mediaAdmission) revokeDriverIfUnused() {
+	if m.devices != nil {
+		for _, device := range m.devices.List() {
+			if device.Scope == "driver" {
+				return
+			}
+		}
+	}
+	m.revokeDriver()
+}
+
+// Disable live consent even if a private registry write fails. The next
+// grant refuses to reopen any other uncleared device's consent.
+func (m *mediaAdmission) clearDriverScopes() error {
+	if m.devices == nil {
+		return nil
+	}
+	for _, device := range m.devices.List() {
+		if device.Scope == "driver" {
+			if err := m.devices.CompareAndSetScope(device.ID, "driver", device.PolicyRevision, "road"); err != nil {
+				return errors.New("driver consent could not be cleared")
+			}
 		}
 	}
 	return nil
@@ -514,25 +561,12 @@ func (s *miciControlServer) handle(conn *net.UnixConn) {
 			return
 		}
 		s.writeResponse(conn, s.controller.Status())
-	case "set_driver_enabled":
-		controller, ok := s.controller.(interface{ SetDriverEnabled(bool) error })
-		if !ok || request.Enabled == nil {
-			s.writeResponse(conn, miciStatus{Schema: miciSchema, OK: false, LastError: "request_rejected"})
-			return
-		}
-		err := controller.SetDriverEnabled(*request.Enabled)
-		status := s.controller.Status()
-		if err != nil {
-			status.OK = false
-			status.LastError = "driver_consent_unavailable"
-		}
-		s.writeResponse(conn, status)
 	case "issue_pairing":
-		if request.Enabled != nil || request.DeviceID != "" || !webrtcmirror.ValidPairingTarget(request.Target) {
+		if request.Enabled != nil || request.DeviceID != "" {
 			s.writeResponse(conn, miciStatus{Schema: miciSchema, OK: false, LastError: "request_rejected"})
 			return
 		}
-		code, ttl, err := s.controller.IssuePairing(request.Target)
+		code, ttl, err := s.controller.IssuePairing()
 		status := s.controller.Status()
 		if err != nil {
 			status.OK = false
@@ -540,7 +574,6 @@ func (s *miciControlServer) handle(conn *net.UnixConn) {
 		} else {
 			status.PairCode = code
 			status.PairExpiresSeconds = ttl
-			status.PairingTarget = request.Target
 		}
 		s.writeResponse(conn, status)
 	case "revoke_pairing":
@@ -604,19 +637,19 @@ func readMICIRequest(conn io.Reader) (miciRequest, error) {
 	decoder := json.NewDecoder(strings.NewReader(string(line[:len(line)-1])))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&request); err != nil || request.Schema != miciSchema ||
-		(request.Action != "status" && request.Action != "set_enabled" && request.Action != "set_driver_enabled" && request.Action != "issue_pairing" && request.Action != "revoke_pairing" && request.Action != "revoke_device" && request.Action != "set_device_label" && request.Action != "set_device_scope") {
+		(request.Action != "status" && request.Action != "set_enabled" && request.Action != "issue_pairing" && request.Action != "revoke_pairing" && request.Action != "revoke_device" && request.Action != "set_device_label" && request.Action != "set_device_scope") {
 		return miciRequest{}, errors.New("invalid Mici request")
 	}
-	if (request.Action == "status" && (request.Enabled != nil || request.DeviceID != "" || request.Target != "")) ||
-		((request.Action == "set_enabled" || request.Action == "set_driver_enabled") && (request.Enabled == nil || request.DeviceID != "")) ||
+	if (request.Action == "status" && (request.Enabled != nil || request.DeviceID != "")) ||
+		(request.Action == "set_enabled" && (request.Enabled == nil || request.DeviceID != "")) ||
+		(request.Action != "set_enabled" && request.Enabled != nil) ||
 		(request.Action == "revoke_device" && request.DeviceID == "") ||
 		(request.Action != "revoke_device" && request.Action != "set_device_label" && request.Action != "set_device_scope" && request.DeviceID != "") ||
 		(request.Action == "set_device_label" && (len(request.Label) > 24 || request.Scope != "" || request.ExpectedScope != "" || request.ExpectedRevision != nil)) ||
 		(request.Action == "set_device_scope" && (request.Label != "" || (request.Scope != "ui" && request.Scope != "road" && request.Scope != "driver") || (request.ExpectedScope != "ui" && request.ExpectedScope != "road" && request.ExpectedScope != "driver") || request.ExpectedRevision == nil)) ||
 		(request.Action != "set_device_label" && request.Action != "set_device_scope" && (request.Label != "" || request.Scope != "" || request.ExpectedScope != "" || request.ExpectedRevision != nil)) ||
-		(request.Action == "issue_pairing" && (request.Enabled != nil || !webrtcmirror.ValidPairingTarget(request.Target))) ||
-		(request.Action == "revoke_pairing" && (request.Enabled != nil || request.Target != "")) ||
-		(request.Action != "issue_pairing" && request.Action != "revoke_pairing" && request.Target != "") {
+		(request.Action == "issue_pairing" && request.Enabled != nil) ||
+		(request.Action == "revoke_pairing" && request.Enabled != nil) {
 		return miciRequest{}, errors.New("invalid Mici request fields")
 	}
 	var extra any

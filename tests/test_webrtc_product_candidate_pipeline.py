@@ -44,7 +44,7 @@ class ProductCandidatePipelineTests(unittest.TestCase):
         self.assertNotRegex(text, r"PRODUCT_VERSION:\s*['\"]0\.2\.0-preview\.\d+['\"]")
         self.assertNotRegex(text, r"PRODUCT_VERSION_CODE:\s*['\"]\d+['\"]")
         self.assertEqual((staging.PRODUCT_VERSION, staging.PRODUCT_VERSION_CODE),
-                         ("0.2.0-preview.2", 7))
+                         ("0.2.0-preview.3", 8))
         self.assertNotRegex(text, r"\$\{\{\s*secrets\.")
         self.assertNotRegex(text, r"(?im)^\s*(?:gh release|git push|git tag|apksigner sign)\b")
         self.assertIn("retention-days: 7", text)

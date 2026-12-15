@@ -35,8 +35,6 @@ MAX_CONFIG_BYTES = 16 * 1024
 MAX_CERT_KEY_BYTES = 128 * 1024
 ENROLLMENT_FILES = {"private/lan.json", "private/cert.pem", "private/key.pem"}
 DEFAULT_ENROLLMENT_DIR = Path("/data/5w-comma-mirror-webrtc-enrollment")
-ENROLLMENT_EXPORT = "viewer-enrollment.json"
-ENROLLMENT_EXPORT_FIELDS = {"schema", "host", "port", "endpoint", "certificate_pem"}
 INTERFACE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,14}\Z")
 PRIVATE_NETWORKS = (ipaddress.IPv4Network("10.0.0.0/8"),
                     ipaddress.IPv4Network("172.16.0.0/12"),
@@ -151,8 +149,7 @@ def create_initial_enrollment(directory: Path, interface: str, bind: str, scope:
     """Create first-use LAN files atomically in a new owner-only directory.
 
     Returns only the directory and a digest. Credentials never go to stdout,
-    argv, or logs. The sibling viewer export is private and is for explicit
-    manual certificate/credential enrollment in the Android app.
+    argv, or logs. Viewers pair through the local discovery and PIN flow.
     """
     interface, bind, scope = _validate_requested_network(interface, bind, scope)
     if (os.geteuid(), os.getegid()) not in {(service_uid, service_gid), (0, 0)}:
@@ -218,16 +215,9 @@ def create_initial_enrollment(directory: Path, interface: str, bind: str, scope:
         }
         config_bytes = _canonical(config)
         _write_private(private / "lan.json", config_bytes)
-        viewer = {
-            "schema": 1, "host": bind, "port": 8769,
-            "endpoint": f"https://{bind}:8769/v1/pair",
-            "certificate_pem": cert_bytes.decode("ascii"),
-        }
-        _write_private(temporary / ENROLLMENT_EXPORT, _canonical(viewer))
         os.chmod(private, 0o700)
         os.chmod(temporary, 0o700)
-        for path in (private / "lan.json", cert_path, key_path,
-                     temporary / ENROLLMENT_EXPORT, private, temporary):
+        for path in (private / "lan.json", cert_path, key_path, private, temporary):
             os.chown(path, service_uid, service_gid, follow_symlinks=False)
         # The final name is created only after every generated item is verified.
         _publish_new_directory(temporary, directory)
@@ -254,38 +244,14 @@ def _read_enrollment(directory: Path, *, expected_uid: int, expected_gid: int) -
         raise sender.InstallError("private enrollment input directory is missing or unsafe")
     root_fd = os.open(directory, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0))
     private_fd = -1
-    viewer_export = None
     try:
         root_info = os.fstat(root_fd)
         if (stat.S_IMODE(root_info.st_mode) != 0o700
                 or (root_info.st_uid, root_info.st_gid) not in {(0, 0), (expected_uid, expected_gid)}):
             raise sender.InstallError("private enrollment input directory must be owner-only and locally owned")
         root_entries = set(os.listdir(root_fd))
-        if root_entries not in ({"private"}, {"private", ENROLLMENT_EXPORT}):
+        if root_entries != {"private"}:
             raise sender.InstallError("private enrollment directory contains an unexpected entry")
-        if ENROLLMENT_EXPORT in root_entries:
-            fd = os.open(ENROLLMENT_EXPORT, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
-                         | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NONBLOCK", 0), dir_fd=root_fd)
-            try:
-                info = os.fstat(fd)
-                max_export = MAX_CERT_KEY_BYTES + MAX_CONFIG_BYTES
-                if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
-                        or stat.S_IMODE(info.st_mode) != 0o600 or info.st_size > max_export
-                        or (info.st_uid, info.st_gid) not in {(0, 0), (expected_uid, expected_gid)}):
-                    raise sender.InstallError("viewer enrollment export must be bounded and owner-only")
-                chunks = []
-                remaining = max_export + 1
-                while remaining:
-                    chunk = os.read(fd, min(16 * 1024, remaining))
-                    if not chunk:
-                        break
-                    chunks.append(chunk)
-                    remaining -= len(chunk)
-                viewer_export = b"".join(chunks)
-                if len(viewer_export) != info.st_size or len(viewer_export) > max_export:
-                    raise sender.InstallError("viewer enrollment export changed or exceeded its bound")
-            finally:
-                os.close(fd)
         private_fd = os.open("private", os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
                              | getattr(os, "O_NOFOLLOW", 0), dir_fd=root_fd)
         private_info = os.fstat(private_fd)
@@ -346,19 +312,6 @@ def _read_enrollment(directory: Path, *, expected_uid: int, expected_gid: int) -
             raise ValueError
     except (KeyError, TypeError, ValueError, AttributeError) as exc:
         raise sender.InstallError("private LAN enrollment failed its bounded startup preflight") from exc
-    if viewer_export is not None:
-        viewer = sender._strict_json(viewer_export, "viewer enrollment export")
-        try:
-            host, viewer_port = config["bind"].rsplit(":", 1)
-            expected_viewer = {
-                "schema": 1, "host": host, "port": int(viewer_port),
-                "endpoint": f"https://{host}:{viewer_port}/v1/pair",
-                "certificate_pem": payload["private/cert.pem"].decode("ascii"),
-            }
-        except (ValueError, UnicodeError) as exc:
-            raise sender.InstallError("viewer enrollment export does not match the server files") from exc
-        if viewer != expected_viewer or viewer_export != _canonical(expected_viewer):
-            raise sender.InstallError("viewer enrollment export does not match the server files")
     digest = _sha(_canonical({name: _sha(data) for name, data in sorted(payload.items())}))
     return payload, digest
 
@@ -467,8 +420,6 @@ def plan_deploy(installer: sender.SenderInstaller, bundle_root: Path, bundle_sha
                 "capture_hook_plan_sha256": hook_sha,
                 "activation_plan_sha256": activation_sha,
                 "enrollment_sha256": enrollment_sha, "lan_selection": lan_selection,
-                "viewer_enrollment_export": (str(Path(enrollment_dir) / ENROLLMENT_EXPORT)
-                                             if (Path(enrollment_dir) / ENROLLMENT_EXPORT).is_file() else None),
                 "unit_sha256": _sha(stager.UNIT.encode("utf-8")),
                 "readiness_timeout_seconds": sender.SENDER_READY_TIMEOUT_SECONDS,
                 "boot_enable": False,
@@ -521,8 +472,6 @@ def plan_deploy(installer: sender.SenderInstaller, bundle_root: Path, bundle_sha
                 "activation_plan_sha256": activation_sha,
                 "enrollment_sha256": enrollment_sha,
                 "lan_selection": lan_selection,
-                "viewer_enrollment_export": (str(Path(enrollment_dir) / ENROLLMENT_EXPORT)
-                                             if (Path(enrollment_dir) / ENROLLMENT_EXPORT).is_file() else None),
                 "unit_sha256": _sha(stager.UNIT.encode("utf-8")),
                 "readiness_timeout_seconds": sender.SENDER_READY_TIMEOUT_SECONDS,
                 "boot_enable": False,
@@ -582,8 +531,6 @@ def plan_deploy(installer: sender.SenderInstaller, bundle_root: Path, bundle_sha
         "activation_plan_sha256": activation_sha,
         "enrollment_sha256": enrollment_sha,
         "lan_selection": lan_selection,
-        "viewer_enrollment_export": (str(Path(enrollment_dir) / ENROLLMENT_EXPORT)
-                                     if (Path(enrollment_dir) / ENROLLMENT_EXPORT).is_file() else None),
         "unit_sha256": _sha(stager.UNIT.encode("utf-8")),
         "readiness_timeout_seconds": sender.SENDER_READY_TIMEOUT_SECONDS,
         "boot_enable": False,
