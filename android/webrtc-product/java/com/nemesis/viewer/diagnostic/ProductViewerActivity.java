@@ -314,7 +314,8 @@ public class ProductViewerActivity extends Activity implements TextureView.Surfa
         for (Map.Entry<String, TextView> item : tileStatus.entrySet()) {
             String feed = item.getKey();
             String state = FeedSelectorModel.previewStatus(feed, selected);
-            item.getValue().setText("driver".equals(feed) ? "Consent required" : "Tap to view");
+            item.getValue().setText(blockedPreviews.containsKey(feed) ? blockedPreviews.get(feed)
+                    : "driver".equals(feed) ? "Consent required" : "Tap to view");
             FrameLayout tile = feedTiles.get(feed);
             tile.setContentDescription(FeedSelectorModel.title(feed) + ", " + state);
             tile.setVisibility(multiviewSupported && !feed.equals(selected) ? View.VISIBLE : View.GONE);
@@ -400,6 +401,9 @@ public class ProductViewerActivity extends Activity implements TextureView.Surfa
     // Read back once on a fault only. Never keep cabin pixels. Unverified
     // driving state limits every still to three seconds from presentation.
     private final Map<String, Still> stills = new HashMap<>();
+    // A rejected thumbnail has no decoder lease. Retry only after an explicit
+    // selection, a new viewer lifetime, or re-enabling multiview.
+    private final Map<String, String> blockedPreviews = new HashMap<>();
     private final java.util.Set<String> failedFeeds = new java.util.HashSet<>();
 
     private final class Still implements Runnable {
@@ -531,7 +535,7 @@ public class ProductViewerActivity extends Activity implements TextureView.Surfa
         if (target == null || !liveThumbnails || !multiviewSupported || !thumbnailStartup.admitsThumbnails()) return;
         for (String feed : ThumbnailPlan.subscriptions(selected, true, true)) {
             if (feed.equals(selected) || feed.equals(pendingPrimaryFeed)
-                    || thumbnails.containsKey(feed)) continue;
+                    || blockedPreviews.containsKey(feed) || thumbnails.containsKey(feed)) continue;
             long now = SystemClock.uptimeMillis();
             long startupDelay = thumbnailStartup.delay(now);
             long feedRetryDelay = recoveryFor(feed).delay(now);
@@ -597,6 +601,7 @@ public class ProductViewerActivity extends Activity implements TextureView.Surfa
     }
 
     private void detachThumbnails() {
+        blockedPreviews.clear();
         for (String feed : FeedSelectorModel.FEEDS) if (!feed.equals(selected)) {
             dropStill(feed);
             failedFeeds.remove(feed);
@@ -685,6 +690,7 @@ public class ProductViewerActivity extends Activity implements TextureView.Surfa
         failedFeeds.remove(selected);
         dropStill(feed);
         failedFeeds.remove(feed);
+        blockedPreviews.remove(feed);
         selected = feed;
         status.setText("Connecting");
         recoveryFor(feed).recovered();
@@ -1057,6 +1063,13 @@ public class ProductViewerActivity extends Activity implements TextureView.Surfa
                                         "sharing_off".equals(state) ? "Mirroring off" :
                                         "feed_unavailable".equals(state) ? "Unavailable · retrying" :
                                                 "Preview unavailable");
+                        if (("permission_denied".equals(state) || "sharing_off".equals(state))
+                                && thumbnails.get(feed) == Thumbnail.this) {
+                            blockedPreviews.put(feed, shade.getText().toString());
+                            thumbnails.remove(feed);
+                            Thumbnail.this.detach();
+                            tileStatus.get(feed).setText(blockedPreviews.get(feed));
+                        }
                     });
                 }
             });

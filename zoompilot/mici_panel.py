@@ -61,12 +61,12 @@ class MirrorPage(NavScroller):
 class CommaMirrorLayout(MirrorPage):
   def __init__(self):
     super().__init__()
-    self._enabled = BigToggle("mirroring", "Unavailable", toggle_callback=self._toggle)
+    self._mirroring = BigToggle("mirroring", "Unavailable", toggle_callback=self._toggle)
     self._pair = BigButton("pair device", "")
     self._pair.set_click_callback(lambda: self.open_page(PairPage))
     self._devices = BigButton("devices", "")
     self._devices.set_click_callback(lambda: self.open_page(DevicesPage))
-    self._scroller.add_widgets([self._enabled, self._pair, self._devices])
+    self._scroller.add_widgets([self._mirroring, self._pair, self._devices])
 
   def _toggle(self, _checked):
     state = self._state()
@@ -78,9 +78,9 @@ class CommaMirrorLayout(MirrorPage):
     super()._update_state()
     state = self._state()
     enabled = state.get("enabled")
-    self._enabled.set_checked(enabled is True)
-    self._enabled.set_value("On" if enabled is True else "Off" if enabled is False else "Unavailable")
-    self._enabled.set_enabled(bool(state.get("service_ready") and type(enabled) is bool
+    self._mirroring.set_checked(enabled is True)
+    self._mirroring.set_value("On" if enabled is True else "Off" if enabled is False else "Unavailable")
+    self._mirroring.set_enabled(bool(state.get("service_ready") and type(enabled) is bool
                                    and self._client is not None and not self._client.busy))
     self._devices.set_value(str(len(state["devices"])) if state else "--")
     self._devices.set_enabled(bool(state))
@@ -113,7 +113,7 @@ class PairPage(MirrorPage):
       self._initial = False
       if not active and state.get("interface") and state.get("bind_address"):
         self._client.issue_pairing()
-    if active and code:
+    if active and code and self._client is not None:
       value = f"{code}  ·  {self._client.pair_expires_seconds}s  ·  cancel"
     elif active:
       value = "Active · cancel"
