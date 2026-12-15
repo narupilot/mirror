@@ -489,7 +489,7 @@ public class ProductViewerActivity extends Activity implements TextureView.Surfa
             FeedPlaybackState.Snapshot snapshot = feedPlayback.get(activePrimaryFeed).snapshot(
                     now, FeedPlaybackState.DEFAULT_STALE_AFTER_MS);
             if (snapshot.status == FeedPlaybackState.Status.STALE) {
-                status.setText("Frame stale · reconnecting");
+                status.setText("Reconnecting");
                 recoveryFor(activePrimaryFeed).failed(SystemClock.uptimeMillis());
                 if (pendingPrimaryFeed != null) {
                     showPrimary(pendingPrimaryFeed);
@@ -685,6 +685,7 @@ public class ProductViewerActivity extends Activity implements TextureView.Surfa
     private void showPrimary(String feed) {
         pendingPrimaryFeed = null;
         selected = feed;
+        status.setText("Connecting");
         recoveryFor(feed).recovered();
         refreshFeedTiles();
         placeSecondaryCards();
@@ -803,7 +804,10 @@ public class ProductViewerActivity extends Activity implements TextureView.Surfa
                             status.setText("Reconnecting");
                             startEndpointRecovery(enrolled, owner[0], current);
                             break;
-                        default: status.setText("Connecting");
+                        default:
+                            // A retry attempt does not restore playback. Keep the loss
+                            // message stable until a fresh, validated frame arrives.
+                            if (!"Reconnecting".contentEquals(status.getText())) status.setText("Connecting");
                     }
                 });
             }
