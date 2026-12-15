@@ -10,14 +10,19 @@ import (
 	"fmt"
 	"net"
 	"os"
-	"path/filepath"
-	"strings"
+	"regexp"
 	"time"
 )
 
 type miciResponse struct {
-	OK                 bool   `json:"ok"`
-	Enabled            bool   `json:"enabled"`
+	OK      bool `json:"ok"`
+	Enabled bool `json:"enabled"`
+	Devices []struct {
+		ID         string  `json:"id"`
+		Scope      string  `json:"scope"`
+		ClientType string  `json:"client_type"`
+		Revision   *uint64 `json:"policy_revision"`
+	} `json:"devices"`
 	PairCode           string `json:"pair_code"`
 	PairExpiresSeconds int    `json:"pair_expires_seconds"`
 }
@@ -45,12 +50,26 @@ func exchange(path, request string) (miciResponse, error) {
 	return response, nil
 }
 
-func issue(path string) (string, error) {
-	clean := filepath.Clean(path)
-	if !strings.HasPrefix(clean, "/data/local/tmp/comma-lan-") || clean == "/data/local/tmp/comma-lan-" ||
-		!strings.HasSuffix(clean, "/private/mici.sock") {
-		return "", errors.New("expected the isolated product UI fixture socket")
+func grantRoad(path string) bool {
+	status, err := exchange(path, `{"schema":2,"action":"status"}`)
+	if err != nil || !status.OK || len(status.Devices) != 1 {
+		return false
 	}
+	device := status.Devices[0]
+	if device.Scope != "ui" || device.ClientType != "gen5w" || len(device.ID) != 22 || device.Revision == nil {
+		return false
+	}
+	request := fmt.Sprintf(`{"schema":2,"action":"set_device_scope","device_id":%q,"expected_scope":"ui","expected_revision":%d,"scope":"road"}`, device.ID, *device.Revision)
+	after, err := exchange(path, request)
+	if err != nil || !after.OK || len(after.Devices) != 1 {
+		return false
+	}
+	updated := after.Devices[0]
+	return updated.ID == device.ID && updated.Scope == "road" && updated.Revision != nil &&
+		*updated.Revision == *device.Revision+1
+}
+
+func issue(clean string) (string, error) {
 	enabled, err := exchange(clean, `{"schema":2,"action":"set_enabled","enabled":true}`)
 	if err != nil || !enabled.OK || !enabled.Enabled {
 		return "", errors.New("synthetic media admission failed")
@@ -69,12 +88,27 @@ func issue(path string) (string, error) {
 
 func main() {
 	path := flag.String("issue-test-pairing", "", "issue a PIN for the isolated product UI fixture")
+	grant := flag.String("grant-test-road", "", "grant road viewing to the sole synthetic Gen5W viewer")
 	flag.Parse()
-	if *path == "" || flag.NArg() != 0 {
+	if (*path == "") == (*grant == "") || flag.NArg() != 0 {
 		fmt.Fprintln(os.Stderr, "fixture mode required")
 		os.Exit(2)
 	}
-	code, err := issue(*path)
+	if *grant != "" {
+		*path = *grant
+	}
+	clean := *path
+	if !regexp.MustCompile(`^/data/local/tmp/comma-lan-[0-9a-f]{8}/private/mici\.sock$`).MatchString(clean) {
+		os.Exit(2)
+	}
+	if *grant != "" {
+		if !grantRoad(clean) {
+			os.Exit(1)
+		}
+		fmt.Println("SYNTHETIC_GEN5W_ROAD_GRANTED")
+		return
+	}
+	code, err := issue(clean)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "synthetic pairing setup failed")
 		os.Exit(1)

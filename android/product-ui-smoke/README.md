@@ -41,7 +41,11 @@ untrusted sender certificate, wrong PIN, authenticated pairing and decoded
 pixels, the stale cover, reconnect, and switching UI → Wide → Narrow → UI. The
 isolated sender enables media and issues its PIN only through the owner-local
 MICI socket; the synthetic PIN stays in the private temporary fixture and is
-never printed. Each feed is
+never printed. 최초 UI 재생과 연결 단절을 확인한 뒤 에뮬레이터의 MICI 소켓에서
+유일한 합성 Gen5W 기기의 현재 권한과 리비전을 검사하고 도로 영상만 추가로 허용합니다.
+Driver 권한은 부여하지 않습니다. CMIP 연결은 피드와 프로파일마다 분리합니다.
+
+Each feed is
 an independently generated synthetic H.264 color (UI red, Wide green, Narrow
 blue); the fixture publishes both primary and secondary quality profiles for
 each feed so thumbnail sessions exercise their actual broker route.

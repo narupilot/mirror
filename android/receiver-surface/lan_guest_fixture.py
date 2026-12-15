@@ -305,6 +305,11 @@ def run(args, stage, *, product_ui=False, three_feeds=False, simultaneous_thumbn
                             if "Starting: Intent" not in launched:
                                 raise ValueError("Could not foreground the existing product UI smoke Activity")
                         else:
+                            if control == "resume" and product_ui and three_feeds:
+                                # Owner-local grant only after the UI-only viewer has decoded and stalled.
+                                reply = guest.shell(f"{remote}/mici-fixture -grant-test-road {remote}/private/mici.sock")
+                                if reply != "SYNTHETIC_GEN5W_ROAD_GRANTED":
+                                    raise ValueError("Synthetic viewer road grant failed")
                             guest.shell(f"touch {remote}/{control}")
                         signaled.add(control)
                 time.sleep(0.15)

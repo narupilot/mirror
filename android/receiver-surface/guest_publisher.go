@@ -133,11 +133,16 @@ func publish(directory string, three bool) error {
 		}
 		records[i] = value
 	}
-	conn, err := net.DialTimeout("tcp4", "127.0.0.1:8768", 3*time.Second)
-	if err != nil {
-		return err
+	// CMIP claims exactly one (feed, profile) per connection on the first IDR.
+	lanes := make([]net.Conn, len(records))
+	for i := range lanes {
+		conn, err := net.DialTimeout("tcp4", "127.0.0.1:8768", 3*time.Second)
+		if err != nil {
+			return err
+		}
+		defer conn.Close()
+		lanes[i] = conn
 	}
-	defer conn.Close()
 	clock := time.Now()
 	ticker := time.NewTicker(50 * time.Millisecond)
 	defer ticker.Stop()
@@ -178,6 +183,7 @@ func publish(directory string, three bool) error {
 			}
 			binary.BigEndian.PutUint64(data[12:20], sequence)
 			binary.BigEndian.PutUint64(data[20:28], uint64(now.Sub(clock).Nanoseconds()))
+			conn := lanes[index]
 			if err := conn.SetWriteDeadline(time.Now().Add(time.Second)); err != nil {
 				return err
 			}
