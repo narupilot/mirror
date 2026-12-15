@@ -63,7 +63,7 @@ public final class ProductUiInstrumentation extends Instrumentation {
             activity = (MainActivity) startActivitySync(new Intent(getTargetContext(), MainActivity.class)
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
             await(() -> activity.hasWindowFocus() || dialogLabel("Pair and connect") != null, 5000);
-            assertFullscreen("launch", null);
+            assertFullscreen("launch", () -> (View) field("screen"));
             if (screenshots) {
                 capture("discovery", true);
             }
@@ -76,7 +76,12 @@ public final class ProductUiInstrumentation extends Instrumentation {
                 dumpDiagnostics("first-launch");
                 return null;
             });
-            assertFullscreen("pairing", "Pair and connect");
+            assertFullscreen("pairing", () -> {
+                View decor = dialogRoot("Pair and connect");
+                if (decor == null) return null;
+                ViewGroup content = (ViewGroup) decor.findViewById(android.R.id.content);
+                return content.getChildAt(0);
+            });
             capture("pairing", true);
             phase = "wrong one-time PIN";
             enterPin(fixture.getString("wrong_pairing_pin"));
@@ -86,7 +91,7 @@ public final class ProductUiInstrumentation extends Instrumentation {
             phase = "authenticated playback";
             enterPin(fixture.getString("pairing_pin"));
             await(() -> showingDecodedVideo() && primaryBorder() == MiciUi.GREEN, 18000);
-            assertFullscreen("playback", null);
+            assertFullscreen("playback", () -> (View) field("screen"));
             capture("main-video", false);
             onMain(() -> { dumpDiagnostics("ui-live"); return null; });
 
@@ -158,12 +163,12 @@ public final class ProductUiInstrumentation extends Instrumentation {
             phase = "settings and default single view";
             openSettings();
             onMain(() -> { require(dialogLabel("Multiview: Off") != null); return null; });
-            assertFullscreen("settings", "Multiview: Off");
+            assertFullscreen("settings", () -> (View) field("settings"));
             capture("settings", false);
             closeSettings();
             phase = "return from settings";
             await(() -> activity.hasWindowFocus() && showingDecodedVideo(), 18000);
-            assertFullscreen("return", null);
+            assertFullscreen("return", () -> (View) field("screen"));
 
             if (simultaneousMode) {
                 phase = "simultaneous thumbnail enable";
@@ -607,20 +612,15 @@ public final class ProductUiInstrumentation extends Instrumentation {
         }
     }
 
-    // Measure the child actually installed by setContentView. A fullscreen
-    // screenshot or decor alone can still contain an inset content view.
-    private void assertFullscreen(String stage, String dialog) throws Exception {
+    // Inspect actual content, including the in-Activity settings backdrop.
+    // A full-sized decor or screenshot can still contain an inset view.
+    private void assertFullscreen(String stage, Callable<View> target) throws Exception {
         phase = "fullscreen " + stage;
         await(() -> {
-            View decor = dialog == null ? activity.getWindow().getDecorView() : dialogRoot(dialog);
-            if (decor == null) return false;
-            ViewGroup content = (ViewGroup) decor.findViewById(android.R.id.content);
-            if (content == null || content.getChildCount() != 1) return false;
-            View root = content.getChildAt(0);
-            if (dialog == null) require(root == field("screen"));
-            if (!root.isShown() || root.getWidth() == 0 || root.isLayoutRequested()) return false;
+            View root = target.call();
+            if (root == null || !root.isShown() || root.getWidth() == 0 || root.isLayoutRequested()) return false;
             Point display = new Point();
-            decor.getDisplay().getRealSize(display);
+            root.getDisplay().getRealSize(display);
             int[] origin = new int[2];
             root.getLocationOnScreen(origin);
             Rect visible = new Rect();
