@@ -2,8 +2,8 @@ package com.nemesis.viewer.diagnostic;
 
 /** Pure integer layout policy for the Gen5W three-pane product view. */
 public final class ProductPaneGeometry {
-    private static final int REFERENCE_WIDTH = 1920;
-    private static final int REFERENCE_HEIGHT = 720;
+    static final int REFERENCE_WIDTH = 1920;
+    static final int REFERENCE_HEIGHT = 720;
     private static final int REFERENCE_RAIL_WIDTH = 144;
     private static final int REFERENCE_GAP = 16;
     private static final int REFERENCE_SECONDARY_WIDTH = 432;
@@ -34,9 +34,10 @@ public final class ProductPaneGeometry {
         int horizontalGap = Math.max(1, scaled(width, REFERENCE_GAP, REFERENCE_WIDTH));
         int verticalGap = Math.max(1, scaled(height, REFERENCE_GAP, REFERENCE_HEIGHT));
 
+        int margin = Math.min(horizontalGap, verticalGap);
         long primaryWidthLong = (long) width - railWidth - secondaryWidth
-                - 2L * horizontalGap;
-        long minimumTotalHeight = 3L * minCardHeight + 2L * verticalGap;
+                - 2L * horizontalGap - margin;
+        long minimumTotalHeight = 3L * minCardHeight + 2L * verticalGap + 2L * margin;
         if (primaryWidthLong < minPrimaryWidth || minimumTotalHeight > height) {
             return primaryOnly(width, height);
         }
@@ -44,7 +45,8 @@ public final class ProductPaneGeometry {
         int primaryWidth = (int) primaryWidthLong;
         int primaryX = railWidth + horizontalGap;
         int secondaryX = primaryX + primaryWidth + horizontalGap;
-        int cardSpace = height - 2 * verticalGap;
+        int innerHeight = height - 2 * margin;
+        int cardSpace = innerHeight - 2 * verticalGap;
         int baseCardHeight = cardSpace / 3;
         int remainder = cardSpace % 3;
         // Put odd spare pixels in the middle, then split the rest symmetrically.
@@ -54,16 +56,16 @@ public final class ProductPaneGeometry {
         int middleHeight = baseCardHeight + middleExtra;
         int bottomHeight = baseCardHeight + outerExtra;
 
-        int middleY = topHeight + verticalGap;
+        int middleY = margin + topHeight + verticalGap;
         int bottomY = middleY + middleHeight + verticalGap;
-        if (bottomY + bottomHeight != height || secondaryX + secondaryWidth != width) {
+        if (bottomY + bottomHeight + margin != height || secondaryX + secondaryWidth + margin != width) {
             throw new IllegalStateException("pane partition did not consume the exact content bounds");
         }
 
         return new Layout(true,
                 new Bounds(0, 0, railWidth, height),
-                new Bounds(primaryX, 0, primaryWidth, height),
-                new Bounds(secondaryX, 0, secondaryWidth, topHeight),
+                new Bounds(primaryX, margin, primaryWidth, innerHeight),
+                new Bounds(secondaryX, margin, secondaryWidth, topHeight),
                 new Bounds(secondaryX, middleY, secondaryWidth, middleHeight),
                 new Bounds(secondaryX, bottomY, secondaryWidth, bottomHeight));
     }

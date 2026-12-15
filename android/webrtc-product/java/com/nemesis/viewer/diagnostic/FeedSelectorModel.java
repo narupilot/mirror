@@ -22,6 +22,11 @@ final class FeedSelectorModel {
         return Collections.unmodifiableList(result);
     }
 
+    static String shortTitle(String feed) {
+        String title = title(feed);
+        return "ui".equals(feed) ? title : title.substring(0, title.indexOf(' '));
+    }
+
     static String title(String feed) {
         switch (feed) {
             case "ui": return "Comma UI";

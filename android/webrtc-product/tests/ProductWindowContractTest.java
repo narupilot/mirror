@@ -11,13 +11,18 @@ public final class ProductWindowContractTest {
         String manifest = new String(Files.readAllBytes(Paths.get(args[0])), StandardCharsets.UTF_8);
         String activity = new String(Files.readAllBytes(Paths.get(args[1])), StandardCharsets.UTF_8);
 
-        require(manifest.contains("@android:style/Theme.Holo.NoActionBar"),
+        String theme = new String(Files.readAllBytes(Paths.get(args[0]).resolveSibling("res/values/styles.xml")),
+                StandardCharsets.UTF_8);
+        require(manifest.contains("@style/MirrorWindow") && theme.contains("@android:style/Theme.Holo.NoActionBar")
+                        && theme.contains("android:windowBackground\">@android:color/black"),
                 "product theme must not add an ActionBar above content");
         require(activity.contains("getWindow().setBackgroundDrawable(new ColorDrawable(Color.BLACK))"),
                 "Activity-owned window background must cover its exposed area in black");
         require(activity.contains("screen.setFitsSystemWindows(false)")
                         && activity.contains("screen.setPadding(0, 0, 0, 0)"),
                 "app root must not insert top inset padding into the product layout");
+        reject(activity, "AlertDialog", "use the shared MICI sheet");
+        require(activity.contains("FLAG_SECURE"), "keep enrollment private");
         reject(activity, "FLAG_FULLSCREEN", "app must not hide the system status bar");
         reject(activity, "SYSTEM_UI_FLAG_IMMERSIVE", "app must not force immersive mode");
         reject(activity, "SYSTEM_UI_FLAG_FULLSCREEN", "app must not hide OEM/system UI");

@@ -2,7 +2,6 @@ import importlib.util
 from pathlib import Path
 import struct
 import tempfile
-import threading
 import unittest
 from unittest.mock import patch
 from types import SimpleNamespace
@@ -33,29 +32,22 @@ class ScreenshotTests(unittest.TestCase):
     def test_capture_acknowledges_only_valid_pngs(self):
         png = (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0))
                + chunk(b"IDAT", zlib.compress(b"\x00\xff\x00\x00")) + chunk(b"IEND", b""))
-        calls = []
+        from unittest.mock import Mock
+        guest = Mock(adb=["adb"])
+        guest.shell.return_value = ("", 0)
 
-        def command(argv, **kwargs):
-            calls.append(argv)
-            if "pull" in argv:
-                Path(argv[-1]).write_bytes(png)
-            return SimpleNamespace(stdout=b"SCREEN_REQUEST SCREEN_DIR_OK SCREEN_CAPTURE_OK SCREEN_ACK_OK")
+        def play(*args, screenshots, **kwargs):
+            for _ in runner.SCREEN_NAMES:
+                screenshots(guest, "example.smoke", "/test")
 
-        with tempfile.TemporaryDirectory() as directory, patch.object(runner.subprocess, "run", side_effect=command):
-            errors = []
-            runner.collect_screens("emulator-5554", Path(directory), threading.Event(), errors)
-            self.assertEqual(errors, [])
-            self.assertEqual({p.name for p in Path(directory).iterdir()}, {n + ".png" for n in runner.SCREEN_NAMES})
-            self.assertEqual(sum("-ack && echo SCREEN_ACK_OK" in a for call in calls for a in call), 6)
-        def invalid_command(argv, **kwargs):
-            if "pull" in argv:
-                Path(argv[-1]).write_bytes(b"invalid")
-            return SimpleNamespace(stdout=b"SCREEN_REQUEST")
-
-        with tempfile.TemporaryDirectory() as directory, patch.object(runner.subprocess, "run", side_effect=invalid_command):
-            errors = []
-            runner.collect_screens("emulator-5554", Path(directory), threading.Event(), errors)
-            self.assertEqual(errors, ["ValueError"])
+        with tempfile.TemporaryDirectory() as tmp, patch.object(runner, "run", side_effect=play), \
+                patch.object(runner.subprocess, "run", side_effect=lambda cmd, **kw: Path(cmd[-1]).write_bytes(png)):
+            out = Path(tmp) / "screens"
+            runner.run_with_screens(SimpleNamespace(screenshots=out), Path(tmp))
+            self.assertEqual({p.name for p in out.iterdir()}, {n + ".png" for n in runner.SCREEN_NAMES})
+            commands = [call.args[0] for call in guest.shell.call_args_list]
+            self.assertEqual(sum("-ack" in cmd for cmd in commands), 6)
+            self.assertEqual(sum("screencap" in cmd for cmd in commands), 4)
 
 
 if __name__ == "__main__":

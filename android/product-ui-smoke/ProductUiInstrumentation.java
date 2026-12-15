@@ -35,7 +35,7 @@ public final class ProductUiInstrumentation extends Instrumentation {
     @Override public void onCreate(Bundle arguments) {
         super.onCreate(arguments);
         simultaneousMode = arguments != null && "true".equals(arguments.getString("simultaneous"));
-        screenshots = simultaneousMode;
+        screenshots = simultaneousMode && "true".equals(arguments.getString("screenshots"));
         start();
     }
 
@@ -71,7 +71,7 @@ public final class ProductUiInstrumentation extends Instrumentation {
             }
             enroll(fixture, fixture.getString("cert"), "123");
             onMain(() -> {
-                require(input("One-time PIN (XXXX-XXXX)").getError() != null);
+                require(dialogContains("Enter the eight digits shown in MICI."));
                 require(field("textureView") == null);
                 return null;
             });

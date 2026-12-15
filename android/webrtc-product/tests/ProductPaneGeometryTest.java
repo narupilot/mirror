@@ -18,10 +18,10 @@ public final class ProductPaneGeometryTest {
         ProductPaneGeometry.Layout layout = calculate(1920, 720);
         check(layout.multiviewSupported, "reference canvas supports multiview");
         rect(layout.rail, 0, 0, 144, 720, "rail");
-        rect(layout.primary, 160, 0, 1312, 720, "primary");
-        rect(layout.secondaryTop, 1488, 0, 432, 229, "top secondary");
-        rect(layout.secondaryMiddle, 1488, 245, 432, 230, "middle secondary");
-        rect(layout.secondaryBottom, 1488, 491, 432, 229, "bottom secondary");
+        rect(layout.primary, 160, 16, 1296, 688, "primary");
+        rect(layout.secondaryTop, 1472, 16, 432, 219, "top secondary");
+        rect(layout.secondaryMiddle, 1472, 251, 432, 218, "middle secondary");
+        rect(layout.secondaryBottom, 1472, 485, 432, 219, "bottom secondary");
         check(layout.primary.right() + 16 == layout.secondaryTop.x, "right horizontal gap is exact");
         check(layout.rail.width + 16 == layout.primary.x, "left horizontal gap is exact");
     }
@@ -34,10 +34,10 @@ public final class ProductPaneGeometryTest {
         ProductPaneGeometry.Layout layout = calculate(1280, 720);
         check(layout.rail.width == 96, "rail scales from reference width");
         check(layout.secondaryTop.width == 288, "secondary width scales from reference width");
-        check(layout.secondaryTop.x + layout.secondaryTop.width == 1280,
-                "scaled right edge ends at exact content width");
+        check(layout.secondaryTop.x + layout.secondaryTop.width == 1269,
+                "scaled right inset");
         check(layout.secondaryTop.height + layout.secondaryMiddle.height
-                        + layout.secondaryBottom.height + 2 * (layout.secondaryMiddle.y - layout.secondaryTop.bottom()) == 720,
+                        + layout.secondaryBottom.height + 2 * (layout.secondaryMiddle.y - layout.secondaryTop.bottom()) == layout.primary.height,
                 "card heights and gaps consume exact content height");
     }
 
@@ -46,8 +46,8 @@ public final class ProductPaneGeometryTest {
         check(layout.multiviewSupported, "expected multiview support at " + width + "x" + height);
         check(layout.rail.x == 0 && layout.rail.y == 0 && layout.rail.bottom() == height,
                 "rail spans content height");
-        check(layout.primary.y == 0 && layout.primary.height == height,
-                "primary spans content height");
+        check(layout.primary.y > 0 && layout.primary.bottom() == height - layout.primary.y,
+                "primary has symmetric margins");
         check(layout.rail.right() < layout.primary.x, "rail and primary do not overlap");
         check(layout.primary.right() < layout.secondaryTop.x, "primary and secondary do not overlap");
         check(layout.secondaryTop.x == layout.secondaryMiddle.x
@@ -56,8 +56,8 @@ public final class ProductPaneGeometryTest {
         check(layout.secondaryTop.width == layout.secondaryMiddle.width
                         && layout.secondaryTop.width == layout.secondaryBottom.width,
                 "secondary card widths match");
-        check(layout.secondaryTop.y == 0 && layout.secondaryBottom.bottom() == height,
-                "secondary cards span exact content height");
+        check(layout.secondaryTop.y == layout.primary.y && layout.secondaryBottom.bottom() == layout.primary.bottom(),
+                "secondary cards align with primary");
         check(layout.secondaryTop.bottom() < layout.secondaryMiddle.y
                         && layout.secondaryMiddle.bottom() < layout.secondaryBottom.y,
                 "secondary cards have non-overlapping vertical gaps");

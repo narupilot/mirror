@@ -188,7 +188,8 @@ def check_test_package(metadata, package, *, product_ui):
         raise ValueError("Expected the API 19 x86 product UI smoke APK")
 
 
-def run(args, stage, *, product_ui=False, three_feeds=False, simultaneous_thumbnails=False):
+def run(args, stage, *, product_ui=False, three_feeds=False, simultaneous_thumbnails=False,
+        screenshots=None):
     if simultaneous_thumbnails and (not product_ui or not three_feeds):
         raise ValueError("Simultaneous thumbnails require the isolated three-feed product UI fixture")
     package = "io.github.dltkddnr04.commamirror.productuismoke" if product_ui else PACKAGE
@@ -277,6 +278,10 @@ def run(args, stage, *, product_ui=False, three_feeds=False, simultaneous_thumbn
             command_line = guest.adb + ["shell", "am", "instrument", "-r", "-w"]
             if simultaneous_thumbnails:
                 command_line += ["-e", "simultaneous", "true"]
+            if screenshots is not None:
+                if not simultaneous_thumbnails:
+                    raise ValueError("Screenshots require the isolated product UI smoke")
+                command_line += ["-e", "screenshots", "true"]
             command_line += [package + "/" + runner]
             instrumentation = subprocess.Popen(command_line, stdout=log, stderr=log)
             cleanup.callback(terminate, instrumentation)
@@ -287,6 +292,8 @@ def run(args, stage, *, product_ui=False, three_feeds=False, simultaneous_thumbn
             while instrumentation.poll() is None:
                 if time.monotonic() >= deadline or publisher.poll() is not None or server.poll() is not None:
                     raise ValueError("Guest LAN test timed out or lost a fixture process")
+                if screenshots is not None:
+                    screenshots(guest, package, remote)
                 for control in controls:
                     if control not in signaled and guest.shell(
                             f"run-as {package} sh -c 'test -f files/lan-{control}'", check=False)[1] == 0:

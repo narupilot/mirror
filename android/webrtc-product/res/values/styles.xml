@@ -1,0 +1,8 @@
+<resources>
+    <!-- Also used by the system starting window, before Activity.onCreate. -->
+    <style name="MirrorWindow" parent="@android:style/Theme.Holo.NoActionBar">
+        <item name="android:windowBackground">@android:color/black</item>
+        <item name="android:colorBackground">@android:color/black</item>
+        <item name="android:windowNoTitle">true</item>
+    </style>
+</resources>

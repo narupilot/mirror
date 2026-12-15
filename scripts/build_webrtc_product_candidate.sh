@@ -39,7 +39,8 @@ javac --release 8 -classpath "$platform" -d "$stage/classes" \
     "$surface/AnnexBInput.java" "$surface/SurfaceDecoder.java"
 jar cf "$stage/product.jar" -C "$stage/classes" .
 "$tools/d8" --lib "$platform" --min-api 19 --output "$stage/zip" "$stage/product.jar"
-"$tools/aapt2" link -A "$product/assets" -I "$platform" --manifest "$manifest" --min-sdk-version 19 \
+"$tools/aapt2" compile --dir "$product/res" -o "$stage/mirror-res.zip"
+"$tools/aapt2" link "$stage/mirror-res.zip" -A "$product/assets" -I "$platform" --manifest "$manifest" --min-sdk-version 19 \
     --target-sdk-version 28 --version-code "$code" --version-name "$version" -o "$stage/product.apk"
 cp "$native" "$stage/zip/lib/$abi/libcomma_receiver.so"
 (cd "$stage/zip" && zip -q -0 ../product.apk classes.dex "lib/$abi/libcomma_receiver.so")

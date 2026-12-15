@@ -3,10 +3,8 @@
 import argparse
 from pathlib import Path
 import re
-import secrets
 import shutil
 import struct
-import threading
 import time
 import subprocess
 import sys
@@ -19,7 +17,6 @@ from lan_fixture import EncodedEnvelope
 from comma.media_contract import PRIMARY, SECONDARY
 
 SCREEN_NAMES = ("settings", "pairing", "main-video", "disconnected", "four-panes", "permission-denied")
-PACKAGE = "io.github.dltkddnr04.commamirror.productuismoke"
 
 
 def validate_png(data):
@@ -49,74 +46,38 @@ def validate_png(data):
     raise ValueError("Incomplete screenshot PNG")
 
 
-def collect_screens(serial, directory, stop, errors):
-    """Only the fixed smoke package and fixed capture names are ever read."""
-    adb = ["adb", "-s", serial]
-
-    remote = "/data/local/tmp/comma-product-screen-" + secrets.token_hex(8)
-    created = False
-
-    def command(*args, check=True):
-        return subprocess.run(adb + list(args), check=check, capture_output=True, timeout=8).stdout
-
-    try:
-        for name in SCREEN_NAMES:
-            while not stop.is_set():
-                # The fixture installs the package after boot. A missing package
-                # during polling is expected on older and newer adb versions.
-                found = command("shell", f"run-as {PACKAGE} sh -c 'test -f files/screen-{name} && echo SCREEN_REQUEST'", check=False)
-                if b"SCREEN_REQUEST" in found:
-                    if name in ("settings", "pairing"):
-                        source = f"/data/data/{PACKAGE}/files/screen-{name}.png"
-                    else:
-                        if not created:
-                            if b"SCREEN_DIR_OK" not in command("shell", f"mkdir -m 700 {remote} && echo SCREEN_DIR_OK"):
-                                raise ValueError("Cannot create disposable screenshot directory")
-                            created = True
-                        source = f"{remote}/{name}.png"
-                        if b"SCREEN_CAPTURE_OK" not in command("shell", f"screencap -p {source} && echo SCREEN_CAPTURE_OK"):
-                            raise ValueError("Emulator screenshot failed")
-                    local = directory / f"{name}.png"
-                    command("pull", source, str(local))
-                    if local.stat().st_size > 16 * 1024 * 1024:
-                        raise ValueError("Screenshot too large")
-                    data = local.read_bytes()
-                    validate_png(data)
-                    if b"SCREEN_ACK_OK" not in command("shell", f"run-as {PACKAGE} sh -c 'umask 077; : > files/screen-{name}-ack && echo SCREEN_ACK_OK'"):
-                        raise ValueError("Screenshot acknowledgement failed")
-                    break
-                stop.wait(0.15)
-            else:
-                return
-    except (OSError, ValueError, subprocess.SubprocessError) as error:
-        errors.append(type(error).__name__)
-    finally:
-        if created:
-            try:
-                command("shell", f"rm -rf {remote}")
-            except (OSError, subprocess.SubprocessError):
-                errors.append("ScreenshotCleanupFailed")
-
-
 def run_with_screens(args, stage):
-    directory = stage / "screens"
-    directory.mkdir()
-    stop = threading.Event()
-    errors = []
-    worker = threading.Thread(target=collect_screens, args=(args.serial, directory, stop, errors), daemon=True)
-    worker.start()
-    try:
-        run(args, stage, product_ui=True, three_feeds=True, simultaneous_thumbnails=True)
-    finally:
-        stop.set()
-        worker.join(10)
-    if worker.is_alive() or errors or {p.name for p in directory.iterdir()} != {f"{n}.png" for n in SCREEN_NAMES}:
-        raise ValueError("Synthetic screenshot collection failed")
-    if args.screenshots:
-        destination = Path(args.screenshots)
-        destination.mkdir()  # Never overwrite an existing directory.
-        for name in SCREEN_NAMES:
-            shutil.copyfile(directory / f"{name}.png", destination / f"{name}.png")
+    # Reuse the validated guest, package and private scratch directory. Poll
+    # alongside pause/resume so no second adb worker can outlive the fixture.
+    pending = list(SCREEN_NAMES)
+
+    def collect(guest, package, remote):
+        if not pending:
+            return
+        name = pending[0]
+        signal = f"files/screen-{name}"
+        if guest.shell(f"run-as {package} sh -c 'test -f {signal}'", check=False)[1]:
+            return
+        if name in ("settings", "pairing"):
+            source = f"/data/data/{package}/{signal}.png"
+        else:
+            source = f"{remote}/{name}.png"
+            guest.shell(f"screencap -p {source}")
+        local = stage / f"{name}.png"
+        subprocess.run(guest.adb + ["pull", source, str(local)], check=True, timeout=8)
+        if local.stat().st_size > 16 * 1024 * 1024:
+            raise ValueError("Screenshot too large")
+        validate_png(local.read_bytes())
+        guest.shell(f"run-as {package} sh -c 'umask 077; : > {signal}-ack'")
+        pending.pop(0)
+
+    run(args, stage, product_ui=True, three_feeds=True, simultaneous_thumbnails=True, screenshots=collect)
+    if pending:
+        raise ValueError("Missing synthetic screenshots")
+    destination = Path(args.screenshots)
+    destination.mkdir()
+    for name in SCREEN_NAMES:
+        shutil.copyfile(stage / f"{name}.png", destination / f"{name}.png")
     print("ANDROID_PRODUCT_UI_SCREENSHOTS_PASS", flush=True)
 
 
@@ -169,10 +130,11 @@ def main():
             color_fixture(stage, "ui", "red", SECONDARY)
             color_fixture(stage, "wide", "lime", SECONDARY)
             color_fixture(stage, "narrow", "blue", SECONDARY)
-            if args.simultaneous_thumbnails:
+            if args.screenshots:
                 run_with_screens(args, stage)
             else:
-                run(args, stage, product_ui=True, three_feeds=True)
+                run(args, stage, product_ui=True, three_feeds=True,
+                    simultaneous_thumbnails=args.simultaneous_thumbnails)
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         sys.exit(f"Product UI guest fixture failed: {error}")
 

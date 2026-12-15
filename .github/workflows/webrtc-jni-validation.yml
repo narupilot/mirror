@@ -446,7 +446,8 @@ jobs:
             fi
           done
           export COMMA_API19_WORKFLOW_PATH="$ANDROID_SDK_ROOT/emulator:$ANDROID_SDK_ROOT/platform-tools:$ANDROID_SDK_ROOT/cmdline-tools/22.0/bin:$PATH"
-          sg kvm -c 'PATH="${COMMA_API19_WORKFLOW_PATH:?}" exec /usr/bin/bash -s' <<'API19_KVM_SMOKE'
+          # adb shell reads stdin. Never let it consume the rest of the test script.
+          cat > "$RUNNER_TEMP/api19-smoke.sh" <<'API19_KVM_SMOKE'
           set -euo pipefail
           if [[ ! -r /dev/kvm || ! -w /dev/kvm ]]; then
             echo 'API19_X86_SMOKE_BLOCKED: /dev/kvm exists but the runner still lacks read/write access after kvm-group setup' >&2
@@ -495,6 +496,8 @@ jobs:
             --apk "$RUNNER_TEMP/comma-product-ui-smoke.apk" --legacy-qemu-eth0 \
             --simultaneous-thumbnails --screenshots "$RUNNER_TEMP/comma-product-ui-screens"
           API19_KVM_SMOKE
+          sg kvm -c 'PATH="${COMMA_API19_WORKFLOW_PATH:?}" exec /usr/bin/bash "$RUNNER_TEMP/api19-smoke.sh"' </dev/null
+          test -s "$RUNNER_TEMP/comma-product-ui-screens/permission-denied.png"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: api19-synthetic-product-ui-screens

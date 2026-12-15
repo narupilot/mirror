@@ -2,16 +2,17 @@
 
 This separate source set uses the installed app ID
 `io.github.dltkddnr04.commamirror` and HMG-API launch component
-`com.nemesis.viewer.MainActivity`. The product view uses a left icon rail, an
-aspect-fit primary feed, and a canonical right-side stack containing the other
-feeds. At 1920×720 content size,
-the pane calculator produces an 80px rail, 4px gap, 1408px primary pane, 4px
-gap, and 424px card column. The column heights are 237/238/237px with 4px gaps,
-so integer rounding leaves no unused or overlapping pixels. Other sizes are
-computed from the measured app content area and display density. If the three
-cards cannot meet the minimum touch/layout constraints, the app uses a single
-primary pane and keeps its app-owned rail where it fits. OEM/system bars are
-left to Android and the vehicle.
+`com.nemesis.viewer.MainActivity`.
+
+앱이 사용할 수 있는 영역이 1920×720이면 왼쪽 레일은 144px, 중앙 영상은
+1296×688px, 오른쪽 카드 세 개는 폭 432px, 높이 219/218/219px입니다.
+간격과 바깥 여백은 16px입니다. 영상은 원래 비율로 맞추며 제목과 상태는
+영상 위 배지에 표시합니다. 화면이 작아 터치 영역을 확보할 수 없으면
+레일과 중앙 영상으로 전환합니다. Android와 차량이 관리하는 영역에는 그리지 않습니다.
+
+`ProductPaneGeometry`가 화면 분할을, `MiciUi`가 공용 위젯과 색상·글꼴을
+관리합니다. 제품과 에뮬레이터는 동일한 시작 테마와 MICI 자산을 씁니다.
+원본과 라이선스는 [NOTICE](assets/mici/NOTICE.txt)에 기록했습니다.
 
 처음에는 Comma UI만 재생합니다. 왼쪽 도구 모음에서 **Enable live road
 thumbnails**를 선택하면 UI, Wide Road, Narrow Road가 각각 독립적으로

@@ -30,6 +30,10 @@ final class MiciUi {
 
     int px(int n) { return Math.round(n * scale); }
 
+    private int touchMin() {
+        return Math.round(48 * owner.getResources().getDisplayMetrics().density);
+    }
+
     private GradientDrawable surface(int color, int radius, int edge) {
         GradientDrawable d = new GradientDrawable();
         d.setColor(color);
@@ -70,7 +74,7 @@ final class MiciUi {
         b.setMinWidth(0);
         type(b, 22, WHITE, true);
         b.setPadding(px(16), px(10), px(16), px(10));
-        b.setMinHeight(px(64));
+        b.setMinHeight(Math.max(px(64), touchMin()));
         return b;
     }
 
@@ -82,10 +86,11 @@ final class MiciUi {
         e.setHint(hint);
         e.setContentDescription(hint);
         e.setInputType(inputType);
-        e.setSingleLine((inputType & InputType.TYPE_TEXT_FLAG_MULTI_LINE) == 0);
-        e.setMaxLines(4);
+        e.setTypeface(medium);
+        if ((inputType & InputType.TYPE_TEXT_FLAG_MULTI_LINE) == 0) e.setSingleLine(true);
+        else e.setMaxLines(4);
         e.setSaveEnabled(false);
-        e.setMinHeight(px(66));
+        e.setMinHeight(Math.max(px(66), touchMin()));
         e.setPadding(px(18), px(10), px(18), px(10));
         return e;
     }
@@ -99,6 +104,11 @@ final class MiciUi {
             final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
             final RectF inset = new RectF();
             final float radius = px(primary ? 32 : 24);
+            @Override public boolean isStateful() { return !primary; }
+            @Override protected boolean onStateChange(int[] state) {
+                invalidateSelf();
+                return true;
+            }
             @Override protected void onBoundsChange(Rect bounds) {
                 inset.set(bounds);
                 corners.reset();
@@ -113,7 +123,7 @@ final class MiciUi {
                 c.drawPath(corners, p);
                 p.setStyle(Paint.Style.STROKE);
                 p.setStrokeWidth(Math.max(1, px(2)));
-                p.setColor(primary ? 0x668795a3 : 0x55aab2bc);
+                p.setColor(primary ? 0x668795a3 : card.isPressed() || card.isFocused() ? GREEN : 0x55aab2bc);
                 c.drawRoundRect(inset, radius, radius, p);
             }
             @Override public int getOpacity() { return PixelFormat.TRANSLUCENT; }
@@ -247,6 +257,12 @@ final class MiciUi {
         final Button cancel = button("Cancel", false);
         final Button confirm;
         private final int maxWidth;
+        private final LinearLayout shell = column();
+
+        void notice(TextView label) {
+            label.setPadding(0, 0, 0, px(10));
+            shell.addView(label, shell.getChildCount() - 1, new LinearLayout.LayoutParams(-1, -2));
+        }
 
         Sheet(String title, String action, int width) {
             super(owner, android.R.style.Theme_Holo_NoActionBar);
@@ -256,7 +272,6 @@ final class MiciUi {
             window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE |
                     WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);
             FrameLayout root = new FrameLayout(owner);
-            LinearLayout shell = column();
             shell.setBackground(surface(PANEL, 32, BORDER));
             int pad = px(28);
             shell.setPadding(pad, pad, pad, pad);
