@@ -441,7 +441,14 @@ public class ProductViewerActivity extends Activity implements TextureView.Surfa
         Still old = stills.remove(feed);
         if (old != null) {
             main.removeCallbacks(old);
-            ((ViewGroup) old.layer.getParent()).removeView(old.layer);
+            // TextureView can report presentation inside KitKat's display-list
+            // traversal. Hide now, but never splice its sibling array mid-draw.
+            old.layer.setVisibility(View.GONE);
+            main.post(() -> {
+                if (old.layer.getParent() instanceof ViewGroup) {
+                    ((ViewGroup) old.layer.getParent()).removeView(old.layer);
+                }
+            });
         }
     }
 
@@ -1148,7 +1155,7 @@ public class ProductViewerActivity extends Activity implements TextureView.Surfa
         refreshPrimary();
         if (liveThumbnails) {
             thumbnailStartup.primaryReady();
-            reconcile();
+            scheduleReconcile(0);
         }
     }
 

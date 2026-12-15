@@ -28,6 +28,7 @@ public final class ProductUiInstrumentation extends Instrumentation {
     private MainActivity activity;
     private boolean simultaneousMode;
     private boolean screenshots;
+    private volatile String phase = "provisioning";
 
     @Override public void onCreate(Bundle arguments) {
         super.onCreate(arguments);
@@ -43,6 +44,7 @@ public final class ProductUiInstrumentation extends Instrumentation {
                     if (frames.length() < 2048) frames.append(frame).append(" ");
                 }
             }
+            report.putString("stage", phase);
             report.putString("frames", frames.toString());
             sendStatus(0, report);
             previous.uncaughtException(thread, failure);
@@ -53,7 +55,6 @@ public final class ProductUiInstrumentation extends Instrumentation {
     @Override public void onStart() {
         Bundle result = new Bundle();
         int status = Activity.RESULT_CANCELED;
-        String phase = "provisioning";
         try {
             JSONObject fixture = readFixture();
             phase = "first launch";
