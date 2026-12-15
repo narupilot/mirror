@@ -20,7 +20,21 @@ public final class DiagnosticPeerPolicyTest {
         } catch (IllegalArgumentException expected) {
             if (!"Feed unavailable".equals(expected.getMessage())) throw expected;
         }
+        String driverAnswer = "v=0\r\nm=video 9 UDP/TLS/RTP/SAVPF 102\r\n"
+                + "a=msid:comma-mirror driver\r\n";
+        DiagnosticPeer.requireDriverTrack(driverAnswer);
+        rejectDriverTrack(driverAnswer.replace("driver", "ui"));
+        rejectDriverTrack(driverAnswer + "a=msid:comma-mirror driver\r\n");
         System.out.println("DiagnosticPeerPolicyTest: PASS");
+    }
+
+    private static void rejectDriverTrack(String answer) throws IOException {
+        try {
+            DiagnosticPeer.requireDriverTrack(answer);
+        } catch (IOException expected) {
+            return;
+        }
+        throw new AssertionError("Ambiguous or mismatched driver track accepted");
     }
 
     private static void reject(String answer) throws IOException {

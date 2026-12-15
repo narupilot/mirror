@@ -56,7 +56,7 @@ disposable API 19 x86 emulator, pass `--simultaneous-thumbnails` to
 TextureViews, retaining the old primary while a promoted thumbnail returns its
 decoder, cancellation, a separate pixel queue after promotion, an unaffected
 sibling tile, a per-feed pause and
-recovery, the shipping **Single view** and **Try multiview** buttons,
+recovery, the shipping **Disable live road thumbnails** and **Enable live road thumbnails** controls,
 lease release and reinitialization, and Activity background/foreground cleanup. The host only handles
 fixed instrumentation signals and HOME/foreground actions. A dedicated
 `ANDROID_PRODUCT_UI_SIMULTANEOUS_THREE_SURFACES_PASS` marker plus the standard

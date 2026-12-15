@@ -60,7 +60,7 @@ public final class ViewerSession {
     }
 
     public synchronized void switchFeed(String selected) {
-        if (!FEEDS.contains(selected) || "driver".equals(selected)) {
+        if (!FEEDS.contains(selected)) {
             throw new IllegalArgumentException("feed unavailable");
         }
         if (terminal) return;

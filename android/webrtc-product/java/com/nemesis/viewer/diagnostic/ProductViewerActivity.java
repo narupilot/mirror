@@ -104,6 +104,7 @@ public class ProductViewerActivity extends Activity implements TextureView.Surfa
     };
     private final Runnable playbackFreshness = this::checkPlaybackFreshness;
     private boolean liveThumbnails;
+    private boolean driverPreview;
     private boolean multiviewSupported;
     private String pendingPrimaryFeed;
     private ProductPaneGeometry.Layout paneLayout;
@@ -112,7 +113,6 @@ public class ProductViewerActivity extends Activity implements TextureView.Surfa
     private FrameLayout screen;
     private LinearLayout rail;
     private FrameLayout secondaryPane;
-    private FrameLayout driverTile;
     private FrameLayout video;
     private TextureView textureView;
     private View cover;
@@ -171,11 +171,7 @@ public class ProductViewerActivity extends Activity implements TextureView.Surfa
 
         secondaryPane = new FrameLayout(this);
         secondaryPane.setClickable(false);
-        addFeedTile("ui");
-        addFeedTile("wide");
-        addFeedTile("narrow");
-        driverTile = createDriverUnavailableTile();
-        secondaryPane.addView(driverTile, new FrameLayout.LayoutParams(1, 1));
+        for (String feed : FeedSelectorModel.FEEDS) addFeedTile(feed);
 
         video = new FrameLayout(this);
         video.setBackgroundColor(Color.BLACK);
@@ -236,32 +232,6 @@ public class ProductViewerActivity extends Activity implements TextureView.Surfa
         secondaryPane.addView(tile, new FrameLayout.LayoutParams(1, 1));
     }
 
-    private FrameLayout createDriverUnavailableTile() {
-        FrameLayout tile = new FrameLayout(this);
-        tile.setBackgroundColor(Color.rgb(36, 45, 55));
-        LinearLayout content = new LinearLayout(this);
-        content.setOrientation(LinearLayout.VERTICAL);
-        tile.addView(content, new FrameLayout.LayoutParams(-1, -1));
-        TextView title = new TextView(this);
-        title.setText("Driver Monitoring");
-        title.setTextColor(Color.rgb(228, 234, 240));
-        title.setTextSize(12);
-        title.setGravity(Gravity.CENTER_VERTICAL);
-        title.setPadding(dp(8), 0, dp(4), 0);
-        content.addView(title, new LinearLayout.LayoutParams(-1, dp(28)));
-        TextView unavailable = new TextView(this);
-        unavailable.setGravity(Gravity.CENTER);
-        unavailable.setText("Unavailable");
-        unavailable.setTextColor(Color.rgb(163, 175, 190));
-        unavailable.setTextSize(11);
-        unavailable.setBackgroundColor(Color.rgb(9, 11, 14));
-        content.addView(unavailable, new LinearLayout.LayoutParams(-1, 0, 1));
-        tile.setContentDescription("Driver Monitoring unavailable");
-        tile.setClickable(false);
-        tile.setFocusable(false);
-        return tile;
-    }
-
     private void applyPaneLayout() {
         if (screen == null || screen.getWidth() <= 0 || screen.getHeight() <= 0) return;
         int width = screen.getWidth();
@@ -311,7 +281,7 @@ public class ProductViewerActivity extends Activity implements TextureView.Surfa
         List<String> cards = FeedSelectorModel.secondaryCards(selected);
         for (int index = 0; index < cards.size(); index++) {
             String feed = cards.get(index);
-            FrameLayout card = "driver".equals(feed) ? driverTile : feedTiles.get(feed);
+            FrameLayout card = feedTiles.get(feed);
             ProductPaneGeometry.Bounds slot;
             switch (index) {
                 case 0: slot = paneLayout.secondaryTop; break;
@@ -332,7 +302,6 @@ public class ProductViewerActivity extends Activity implements TextureView.Surfa
             tile.setContentDescription(FeedSelectorModel.title(feed) + ", " + state);
             tile.setVisibility(multiviewSupported && !feed.equals(selected) ? View.VISIBLE : View.GONE);
         }
-        if (driverTile != null) driverTile.setVisibility(multiviewSupported ? View.VISIBLE : View.GONE);
     }
 
     private int dp(int value) {
@@ -401,7 +370,10 @@ public class ProductViewerActivity extends Activity implements TextureView.Surfa
         String[] labels = new String[FeedSelectorModel.FEEDS.size()];
         for (int i = 0; i < labels.length; i++) labels[i] = FeedSelectorModel.title(FeedSelectorModel.FEEDS.get(i));
         new AlertDialog.Builder(this).setTitle("Primary feed").setItems(labels, (dialog, index) ->
-                select(FeedSelectorModel.FEEDS.get(index))).setNegativeButton("Cancel", null).show();
+                select(FeedSelectorModel.FEEDS.get(index)))
+                .setNeutralButton(driverPreview ? "Stop driver preview" : "Start driver preview",
+                        (dialog, which) -> setDriverPreview(!driverPreview))
+                .setNegativeButton("Cancel", null).show();
     }
 
     @Override protected void onResume() {
@@ -441,8 +413,16 @@ public class ProductViewerActivity extends Activity implements TextureView.Surfa
         super.onDestroy();
     }
 
-    // Per Activity opt-in. Sender authorization and source availability still
-    // decide whether each requested public feed can actually become live.
+    private void setDriverPreview(boolean enabled) {
+        driverPreview = enabled;
+        Thumbnail previous = thumbnails.remove("driver");
+        if (previous != null) previous.detach();
+        recoveryFor("driver").recovered();
+        if (enabled && !liveThumbnails) setLiveThumbnails(true);
+        else reconcile();
+    }
+
+    // Sender authorization and source availability govern each requested feed.
     private void setLiveThumbnails(boolean enabled) {
         if (Looper.myLooper() != Looper.getMainLooper()) throw new IllegalStateException("UI thread required");
         if (liveThumbnails == enabled) return;
@@ -455,6 +435,7 @@ public class ProductViewerActivity extends Activity implements TextureView.Surfa
             return;
         }
         if (!enabled) {
+            driverPreview = false;
             detachThumbnails();
         } else {
             for (String feed : FeedSelectorModel.FEEDS) {
@@ -536,7 +517,7 @@ public class ProductViewerActivity extends Activity implements TextureView.Surfa
         }
         if (textureView.isAvailable()) startPrimary(textureView.getSurfaceTexture());
         if (target == null || !liveThumbnails || !multiviewSupported || !thumbnailStartup.admitsThumbnails()) return;
-        for (String feed : ThumbnailPlan.subscriptions(selected, true)) {
+        for (String feed : ThumbnailPlan.subscriptions(selected, true, driverPreview)) {
             if (feed.equals(selected) || feed.equals(pendingPrimaryFeed)
                     || thumbnails.containsKey(feed)) continue;
             long now = SystemClock.uptimeMillis();
@@ -645,6 +626,8 @@ public class ProductViewerActivity extends Activity implements TextureView.Surfa
                     status.setText(primaryReceivingStatus());
                 }
                 reconcile();
+            } else if ("driver".equals(feed) && "permission_denied".equals(primaryState)) {
+                showPrimary(feed);
             }
             return;
         }
@@ -745,7 +728,8 @@ public class ProductViewerActivity extends Activity implements TextureView.Surfa
                     playback.snapshot(SystemClock.elapsedRealtime(), FeedPlaybackState.DEFAULT_STALE_AFTER_MS);
                 } else if ("trust_failed".equals(state) || "authentication_failed".equals(state)
                         || "permission_denied".equals(state) || "feed_unavailable".equals(state)) {
-                    playback.closeTrack(generation);
+                    if ("driver".equals(feed) && "permission_denied".equals(state)) playback.revokeAuthorization();
+                    else playback.closeTrack(generation);
                 }
                 final long callbackGeneration = generation;
                 runOnUiThread(() -> {
@@ -775,7 +759,8 @@ public class ProductViewerActivity extends Activity implements TextureView.Surfa
                             if (liveThumbnails) thumbnailStartup.primaryRejected();
                             break;
                         case "permission_denied":
-                            status.setText("Selected feed denied by sender");
+                            status.setText("driver".equals(feed) ? "Driver view requires sender permission and local consent"
+                                    : "Selected feed denied by sender");
                             // Authorization is per feed. A denied primary does
                             // not prevent separately authorized road feeds.
                             if (liveThumbnails) reconcile();
@@ -1017,7 +1002,8 @@ public class ProductViewerActivity extends Activity implements TextureView.Surfa
                                 FeedPlaybackState.DEFAULT_STALE_AFTER_MS);
                     } else if ("trust_failed".equals(state) || "authentication_failed".equals(state)
                             || "permission_denied".equals(state) || "feed_unavailable".equals(state)) {
-                        playbackState.closeTrack(generation.get());
+                        if ("driver".equals(id) && "permission_denied".equals(state)) playbackState.revokeAuthorization();
+                        else playbackState.closeTrack(generation.get());
                     }
                     main.post(() -> {
                         if (retired || output != current) return;
@@ -1027,7 +1013,8 @@ public class ProductViewerActivity extends Activity implements TextureView.Surfa
                         shade.setVisibility(live ? View.INVISIBLE : View.VISIBLE);
                         shade.setText("connecting".equals(state) ? "Connecting" :
                                 "receiving".equals(state) ? "Waiting for texture update" :
-                                "permission_denied".equals(state) ? "Access denied; change MICI permission" :
+                                "permission_denied".equals(state) ? ("driver".equals(id) ? "Sender permission and consent required"
+                                        : "Access denied · change MICI permission") :
                                         "feed_unavailable".equals(state) ? "Unavailable · sender source/capacity" :
                                                 "Preview unavailable");
                     });
@@ -1277,6 +1264,10 @@ public class ProductViewerActivity extends Activity implements TextureView.Surfa
                         if (destroyed) return;
                         if (result != null) {
                             config = result;
+                            driverPreview = false;
+                            if ("driver".equals(selected)) selected = "ui";
+                            refreshFeedTiles();
+                            placeSecondaryCards();
                             stored.edit().putString("host", address).putString("port", portText).apply();
                             detachVideo();
                             dialog.dismiss();

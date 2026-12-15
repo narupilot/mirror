@@ -59,7 +59,7 @@ public final class LanOfferClient {
     }
 
     public byte[] postOffer(String sdp, String feed, String profile) throws IOException {
-        if (!("ui".equals(feed) || "wide".equals(feed) || "narrow".equals(feed)) ||
+        if (!("ui".equals(feed) || "wide".equals(feed) || "narrow".equals(feed) || "driver".equals(feed)) ||
                 !("primary".equals(profile) || "secondary".equals(profile)) || sdp == null || sdp.length() > 200000) {
             throw new IOException("invalid offer selection");
         }

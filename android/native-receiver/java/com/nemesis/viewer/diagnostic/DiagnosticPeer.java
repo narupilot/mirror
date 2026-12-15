@@ -67,7 +67,7 @@ public final class DiagnosticPeer implements ViewerSession.Peer {
         if (!privateAddress(localAddress) || !privateAddress(senderAddress)) {
             throw new IllegalArgumentException("Explicit private IPv4 addresses required");
         }
-        if (!"ui".equals(feed) && !"wide".equals(feed) && !"narrow".equals(feed)) {
+        if (!ViewerSession.FEEDS.contains(feed) || ("driver".equals(feed) && selectedRoute == null)) {
             throw new IllegalArgumentException("Feed unavailable");
         }
         if (!"primary".equals(profile) && !"secondary".equals(profile)) {
@@ -109,6 +109,7 @@ public final class DiagnosticPeer implements ViewerSession.Peer {
                 if (!"answer".equals(answer.getString("type"))) throw new IOException("Expected an SDP answer");
                 String sdp = answer.getString("sdp");
                 requireLocalCandidates(sdp, senderAddress);
+                if ("driver".equals(feed)) requireDriverTrack(sdp);
                 peer.remoteAnswer(sdp);
                 try (Decoder decoder = decoders.open(() -> !stopped.get(), decoderName)) {
                     while (!stopped.get()) {
@@ -132,6 +133,24 @@ public final class DiagnosticPeer implements ViewerSession.Peer {
                 !localAddress.equals(current.localAddress())) {
             throw new IOException("Enrolled network route changed; reconnect on the selected Wi-Fi route");
         }
+    }
+
+    static void requireDriverTrack(String sdp) throws IOException {
+        int videoSections = 0;
+        int trackIds = 0;
+        boolean video = false;
+        for (String line : sdp.split("\\r\\n|\\n|\\r")) {
+            if (line.startsWith("m=")) {
+                video = line.startsWith("m=video ");
+                if (video) videoSections++;
+            } else if (video && line.startsWith("a=msid:")) {
+                if (!"a=msid:comma-mirror driver".equals(line)) {
+                    throw new IOException("Unexpected driver track identity");
+                }
+                trackIds++;
+            }
+        }
+        if (videoSections != 1 || trackIds != 1) throw new IOException("Driver track identity required");
     }
 
     static void requireLocalCandidates(String sdp, String remote) throws IOException {

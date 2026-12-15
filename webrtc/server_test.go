@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"reflect"
 	"strconv"
 	"strings"
@@ -938,6 +939,12 @@ func TestBrokerProfileAndSlowSubscriberIDRRecovery(t *testing.T) {
 }
 
 func TestOfferAnswerFourCanonicalTracksAndDriverRevocation(t *testing.T) {
+	t.Run("loopback_fixture", func(t *testing.T) { verifyFourCanonicalTracks(t, false) })
+	t.Run("enrolled_viewer", func(t *testing.T) { verifyFourCanonicalTracks(t, true) })
+}
+
+func verifyFourCanonicalTracks(t *testing.T, enrolled bool) {
+	t.Helper()
 	broker := NewBroker()
 	server := NewServer(broker)
 	defer server.Close()
@@ -945,9 +952,40 @@ func TestOfferAnswerFourCanonicalTracksAndDriverRevocation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	httpServer := httptest.NewUnstartedServer(server.Handler())
+	handler := server.Handler()
+	var credential string
+	const lanAuthority = "192.168.200.3:8769"
+	if enrolled {
+		registry, pairing, bearer := testLANDevices(t)
+		credential = bearer
+		deviceID, ok := registry.Authenticate(credential)
+		if !ok {
+			t.Fatal("fixture viewer enrollment invalid")
+		}
+		if err := registry.CompareAndSetScope(deviceID, "ui", 0, "driver"); err != nil {
+			t.Fatal(err)
+		}
+		server.SetDeviceRegistry(registry)
+		gate, err := NewLANOfferGate(netip.MustParseAddrPort(lanAuthority),
+			netip.MustParsePrefix("192.168.200.0/24"), registry, pairing,
+			http.HandlerFunc(server.handleOffer), server.CloseLANPeers)
+		if err != nil {
+			t.Fatal(err)
+		}
+		handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			// Simulate the LAN address at the HTTP boundary while keeping
+			// the Pion host candidates on the portable loopback fixture.
+			r.RemoteAddr = "192.168.200.5:37640"
+			gate.ServeHTTP(w, r)
+		})
+	}
+	httpServer := httptest.NewUnstartedServer(handler)
 	httpServer.Listener = listener
-	httpServer.Start()
+	if enrolled {
+		httpServer.StartTLS()
+	} else {
+		httpServer.Start()
+	}
 	defer httpServer.Close()
 	client := newH264OfferPeer(t, negotiatedH264ProfileLevelID, h264ConstrainedBaselineLevel32)
 	defer client.Close()
@@ -976,11 +1014,25 @@ func TestOfferAnswerFourCanonicalTracksAndDriverRevocation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	body, err := json.Marshal(offerRequest{Offer: *client.LocalDescription(), Feeds: feeds, DriverGrant: &driverGrant})
+	request := offerRequest{Offer: *client.LocalDescription(), Feeds: feeds}
+	if !enrolled {
+		request.DriverGrant = &driverGrant
+	}
+	body, err := json.Marshal(request)
 	if err != nil {
 		t.Fatal(err)
 	}
-	resp, err := http.Post(httpServer.URL+"/v1/offer", "application/json", bytes.NewReader(body))
+	httpRequest, err := http.NewRequest(http.MethodPost, httpServer.URL+"/v1/offer", bytes.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	httpRequest.Header.Set("Content-Type", "application/json")
+	if enrolled {
+		httpRequest.Host = lanAuthority
+		httpRequest.Header.Set("Origin", "https://"+lanAuthority)
+		httpRequest.Header.Set("Authorization", "Bearer "+credential)
+	}
+	resp, err := httpServer.Client().Do(httpRequest)
 	if err != nil {
 		t.Fatal(err)
 	}

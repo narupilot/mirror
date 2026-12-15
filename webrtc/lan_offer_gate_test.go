@@ -391,3 +391,64 @@ func TestOptInLANViewerExposesOnlyHardenedStaticAssets(t *testing.T) {
 	gate.Revoke()
 	check("GET", "/", bind.String(), peer, true, 404)
 }
+
+func TestLANDriverRequiresEnrollmentScopeAndCurrentLocalGrant(t *testing.T) {
+	registry, pairing, credential := testLANDevices(t)
+	deviceID, ok := registry.Authenticate(credential)
+	if !ok {
+		t.Fatal("fixture credential rejected")
+	}
+	server := NewServer(nil)
+	defer server.Close()
+	server.SetDeviceRegistry(registry)
+	bind := netip.MustParseAddrPort("192.168.200.3:8769")
+	gate, err := NewLANOfferGate(bind, netip.MustParsePrefix("192.168.200.0/24"), registry,
+		pairing, http.HandlerFunc(server.handleOffer), server.CloseLANPeers)
+	if err != nil {
+		t.Fatal(err)
+	}
+	offer := `{"offer":{"type":"offer","sdp":"fixture"},"feeds":[{"id":"driver","profile":"secondary"}]}`
+	post := func(body, bearer string, expected int) {
+		t.Helper()
+		r := httptest.NewRequest(http.MethodPost, "https://"+bind.String()+"/v1/offer", strings.NewReader(body))
+		r.RemoteAddr = "192.168.200.5:37640"
+		r.Header.Set("Authorization", "Bearer "+bearer)
+		r.Header.Set("Origin", "https://"+bind.String())
+		r.Header.Set("Content-Type", "application/json")
+		r.TLS = &tls.ConnectionState{Version: tls.VersionTLS12, HandshakeComplete: true}
+		w := httptest.NewRecorder()
+		gate.ServeHTTP(w, r)
+		if w.Code != expected {
+			t.Fatalf("got %d, want %d: %s", w.Code, expected, w.Body.String())
+		}
+	}
+	post(offer, credential, http.StatusForbidden)
+	grant, err := server.GrantDriver("owner-consent")
+	if err != nil {
+		t.Fatal(err)
+	}
+	post(offer, credential, http.StatusForbidden)
+	if err := registry.CompareAndSetScope(deviceID, "ui", 0, "driver"); err != nil {
+		t.Fatal(err)
+	}
+	post(offer, "invalid", http.StatusUnauthorized)
+	rawGrant, err := json.Marshal(grant)
+	if err != nil {
+		t.Fatal(err)
+	}
+	post(strings.TrimSuffix(offer, "}")+`,"driverGrant":`+string(rawGrant)+"}", credential, http.StatusForbidden)
+	// A deliberately invalid SDP reaches the negotiation check only when both
+	// the registered scope and the owner-local consent are current.
+	post(offer, credential, http.StatusUnsupportedMediaType)
+	if err := registry.CompareAndSetScope(deviceID, "driver", 1, "road"); err != nil {
+		t.Fatal(err)
+	}
+	post(offer, credential, http.StatusForbidden)
+	if err := registry.CompareAndSetScope(deviceID, "road", 2, "driver"); err != nil {
+		t.Fatal(err)
+	}
+	if !server.RevokeDriver(grant) {
+		t.Fatal("owner consent could not be revoked")
+	}
+	post(offer, credential, http.StatusForbidden)
+}

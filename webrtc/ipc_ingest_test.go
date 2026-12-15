@@ -93,3 +93,63 @@ func TestSourceEpochTransitionRequiresIDRAndRejectsOldEpoch(t *testing.T) {
 		t.Fatal("stale epoch was accepted")
 	}
 }
+
+func TestDriverSourceEnvelopeIsFencedByOwnerConsent(t *testing.T) {
+	server := NewServer(nil)
+	defer server.Close()
+	grant, err := server.GrantDriver("owner-consent")
+	if err != nil {
+		t.Fatal(err)
+	}
+	config := annexB([]byte{0x67, 0x42, 0xe0, 0x1f}, []byte{0x68, 0xce})
+	record := encodeFixtureEnvelope(1, 3, 0, 0, "capture", config, annexB([]byte{0x65, 1}), 10)
+	binary.BigEndian.PutUint16(record[10:12], ipcV3DriverGrant)
+	var extension [8]byte
+	binary.BigEndian.PutUint64(extension[:], grant.Epoch)
+	record = bytes.Join([][]byte{record[:ipcV3HeaderSize], extension[:], record[ipcV3HeaderSize:]}, nil)
+	envelope, err := ReadSourceEnvelope(bytes.NewReader(record))
+	if err != nil || envelope.DriverGrantEpoch != grant.Epoch {
+		t.Fatalf("driver consent epoch lost: %+v, %v", envelope, err)
+	}
+	record[6] = 0
+	if _, err := ReadSourceEnvelope(bytes.NewReader(record)); err == nil {
+		t.Fatal("public feed accepted the protected-driver extension")
+	}
+	if err := server.broker.PublishEnvelope(envelope); err == nil {
+		t.Fatal("ordinary broker ingress admitted protected media")
+	}
+	sub, err := server.broker.SubscribeDriver(Primary, grant)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sub.Close()
+	if err := server.PublishSourceEnvelope(envelope); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case unit := <-sub.queue:
+		if unit.DriverGrant != grant {
+			t.Fatalf("published driver frame lost its owner consent: %+v", unit.DriverGrant)
+		}
+	default:
+		t.Fatal("current driver frame was discarded")
+	}
+	if !server.RevokeDriver(grant) {
+		t.Fatal("driver consent revocation failed")
+	}
+	if _, err := server.GrantDriver("new-owner-consent"); err != nil {
+		t.Fatal(err)
+	}
+	if err := server.PublishSourceEnvelope(envelope); err == nil {
+		t.Fatal("previous consent's captured frame entered the new consent")
+	}
+	demands, current := server.CaptureDemandSnapshot()
+	if current == nil || current.Epoch == grant.Epoch {
+		t.Fatal("driver demand did not use current owner consent")
+	}
+	for _, demand := range demands {
+		if demand.Feed == "driver" && demand.Subscribers != 0 {
+			t.Fatal("stale consent subscription contributed to current driver capture demand")
+		}
+	}
+}

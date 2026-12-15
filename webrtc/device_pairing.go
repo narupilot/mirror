@@ -177,7 +177,9 @@ func validDeviceLabel(value string) bool {
 	return true
 }
 
-func validDeviceScope(scope string) bool { return scope == "ui" || scope == "road" }
+func validDeviceScope(scope string) bool {
+	return scope == "ui" || scope == "road" || scope == "driver"
+}
 
 func validPairingTarget(target string) bool {
 	return target == PairingBrowser || target == PairingGen5W
@@ -326,8 +328,12 @@ func (r *DeviceRegistry) WithActive(id string, fn func() error) (bool, error) {
 }
 
 // WithActiveFeed rechecks the revocable device policy at the actual send
-// boundary. Road scope includes only the two public forward camera feeds.
+// boundary. A driver scope still requires an independent active capture grant.
 func (r *DeviceRegistry) WithActiveFeed(id, feed string, fn func() error) (bool, error) {
+	return r.withActiveFeeds(id, []string{feed}, fn)
+}
+
+func (r *DeviceRegistry) withActiveFeeds(id string, feeds []string, fn func() error) (bool, error) {
 	r.mu.Lock()
 	authorization := r.auth[id]
 	_, exists := r.devices[id]
@@ -340,40 +346,32 @@ func (r *DeviceRegistry) WithActiveFeed(id, feed string, fn func() error) (bool,
 	if !authorization.active {
 		return false, errors.New("device authorization revoked")
 	}
-	if !deviceScopeAllows(authorization.scope, feed) {
-		return false, errors.New("device feed permission denied")
+	for _, feed := range feeds {
+		if !deviceScopeAllows(authorization.scope, feed) {
+			return false, errors.New("device feed permission denied")
+		}
 	}
 	return true, fn()
 }
 
 func deviceScopeAllows(scope, feed string) bool {
-	if feed == "ui" {
+	switch feed {
+	case "ui":
 		return true
+	case "wide", "narrow":
+		return scope == "road" || scope == "driver"
+	case "driver":
+		return scope == "driver"
+	default:
+		return false
 	}
-	return scope == "road" && (feed == "wide" || feed == "narrow")
 }
 
 // AllowsFeeds is the offer-admission policy check. Scope can only be changed
 // through the owner-local MICI control socket, never through an offer field.
 func (r *DeviceRegistry) AllowsFeeds(id string, feeds []string) bool {
-	r.mu.Lock()
-	authorization := r.auth[id]
-	_, exists := r.devices[id]
-	r.mu.Unlock()
-	if !exists || authorization == nil {
-		return false
-	}
-	authorization.mu.RLock()
-	defer authorization.mu.RUnlock()
-	if !authorization.active {
-		return false
-	}
-	for _, feed := range feeds {
-		if !deviceScopeAllows(authorization.scope, feed) {
-			return false
-		}
-	}
-	return true
+	allowed, _ := r.withActiveFeeds(id, feeds, func() error { return nil })
+	return allowed
 }
 
 func (r *DeviceRegistry) updateOwnerField(id string, update func(*pairedDevice) error) error {

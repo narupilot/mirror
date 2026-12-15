@@ -255,8 +255,8 @@ func (g *LANOfferGate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid feed selection", http.StatusBadRequest)
 		return
 	}
-	if offer.DriverGrant != nil || containsFeed(feeds, "driver") {
-		http.Error(w, "driver feed is disabled on this listener", http.StatusForbidden)
+	if offer.DriverGrant != nil {
+		http.Error(w, "client-supplied driver grant is forbidden", http.StatusForbidden)
 		return
 	}
 	requested := make([]string, 0, len(feeds))

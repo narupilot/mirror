@@ -69,6 +69,10 @@ public final class LanOfferClientTest {
                 int status = 200;
                 if (!("Bearer " + bearer).equals(exchange.getRequestHeaders().getFirst("Authorization"))) {
                     status = 401;
+                } else if (origin.equals(exchange.getRequestHeaders().getFirst("Origin")) &&
+                        body.endsWith("\"feeds\":[{\"id\":\"driver\",\"profile\":\"secondary\"}]}") &&
+                        !body.contains("driverGrant")) {
+                    status = 403;
                 } else if (!origin.equals(exchange.getRequestHeaders().getFirst("Origin")) ||
                         !body.equals("{\"offer\":{\"type\":\"offer\",\"sdp\":\"v=0\\u000d\\u000a\\\"\\\\\"}," +
                                 "\"feeds\":[{\"id\":\"ui\",\"profile\":\"primary\"}]}")) {
@@ -110,7 +114,12 @@ public final class LanOfferClientTest {
             if (!Arrays.equals(client.postOffer(sdp, "ui", "primary"), "{}".getBytes("UTF-8"))) {
                 throw new AssertionError("Wrong response bytes");
             }
-            rejects(IOException.class, () -> client.postOffer(sdp, "driver", "primary"));
+            try {
+                client.postOffer(sdp, "driver", "secondary");
+                throw new AssertionError("Driver offer ignored sender consent denial");
+            } catch (LanOfferClient.OfferRejectedException denied) {
+                if (denied.status != 403) throw denied;
+            }
             rejects(IllegalArgumentException.class, () -> new LanOfferClient(endpoint, bearer, null, "127.0.0.1", null));
             rejects(IllegalArgumentException.class, () -> new LanOfferClient(endpoint, "A".repeat(42) + "B", trust,
                     "127.0.0.1", null));
@@ -119,7 +128,7 @@ public final class LanOfferClientTest {
                             .postOffer(sdp, "ui", "primary"));
             rejects(IOException.class, () -> new LanOfferClient(endpoint.replace("127.0.0.1", "localhost"),
                     bearer, trust, "127.0.0.1", null).postOffer(sdp, "ui", "primary"));
-            if (hits.get() != 1) throw new AssertionError("Rejected requests reached the handler");
+            if (hits.get() != 2) throw new AssertionError("Rejected requests reached the handler");
             rejects(IOException.class, () -> new LanOfferClient(endpoint, "A".repeat(42) + "E", trust,
                     "127.0.0.1", null)
                     .postOffer(sdp, "ui", "primary"));
@@ -130,8 +139,8 @@ public final class LanOfferClientTest {
             LanOfferClient staleRouteClient = new LanOfferClient(
                     "https://192.168.25.43:8769/v1/offer", bearer, trust, staleRoute.localAddress(), staleRoute);
             rejects(IOException.class, () -> staleRouteClient.postOffer(sdp, "ui", "primary"));
-            if (hits.get() != 2) throw new AssertionError("Mismatched route sent an offer");
-            if (hits.get() != 2) throw new AssertionError("Wrong canonical bearer did not reach server");
+            if (hits.get() != 3) throw new AssertionError("Mismatched route sent an offer");
+            if (hits.get() != 3) throw new AssertionError("Wrong canonical bearer did not reach server");
             Discovery.NetworkRoute loopbackRoute = loopbackRoute("127.0.0.1");
             LanPairingClient pairing = pairing(origin + "/v1/pair", trust, loopbackRoute,
                     (host, name) -> loopbackRoute);
