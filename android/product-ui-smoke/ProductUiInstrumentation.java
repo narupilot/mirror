@@ -40,7 +40,7 @@ public final class ProductUiInstrumentation extends Instrumentation {
             for (Throwable cause = failure; cause != null && frames.length() < 2048; cause = cause.getCause()) {
                 frames.append(cause.getClass().getSimpleName()).append(" ");
                 for (StackTraceElement frame : cause.getStackTrace()) {
-                    if (frame.getClassName().startsWith("com.nemesis.viewer.")) frames.append(frame).append(" ");
+                    if (frames.length() < 2048) frames.append(frame).append(" ");
                 }
             }
             report.putString("frames", frames.toString());
