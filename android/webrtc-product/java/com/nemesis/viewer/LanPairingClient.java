@@ -70,10 +70,10 @@ public final class LanPairingClient {
     }
 
     /**
-     * Fetch only the public certificate for explicit first-use comparison. This
+     * Fetch the candidate public leaf on first use. This
      * performs a TLS handshake, sends no HTTP request or credentials and does
-     * not enroll or change any trust store. The caller must obtain explicit
-     * operator approval before pinning this certificate.
+     * not enroll or change any trust store. Pair over this exact leaf and persist it only
+     * after the operator-issued PIN exchange succeeds.
      */
     public static X509Certificate fetchSenderCertificate(String host, int port,
                                                           Discovery.NetworkRoute route) throws Exception {

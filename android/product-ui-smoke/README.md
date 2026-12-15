@@ -22,16 +22,16 @@ python3 android/product-ui-smoke/run-android.py --serial emulator-5554 \
 
 To retain synthetic screenshots, append `--screenshots NEW_DIRECTORY` to the
 simultaneous command. The directory must not already exist. The smoke waits
-for bounded host acknowledgements at seven fixed UI states. Video, four panes,
+for bounded host acknowledgements at eight fixed UI states. Video, four panes,
 settings, mirroring off, disconnection and permission denial use emulator
-`screencap`. Pairing is rendered from the **empty** secure dialog view on a
+`screencap`. Discovery and the **empty** secure pairing dialog are drawn from their real views on a
 Canvas, since Android protects that window from screen capture. No secure-window
 flag is removed, and no populated PIN dialog is captured.
 
 Use a disposable, already booted root-ADB API 19 x86 emulator with the reference
 QEMU NAT interface for `--legacy-qemu-eth0`. On a guest supporting dummy/veth,
 omit that option. The runner reuses the isolated Pion guest and provisions
-temporary TLS certificates and credentials through app-private fixture files.
+only the temporary PINs in app-private fixture files. The viewer obtains the sender certificate over TLS.
 It accepts only the smoke package and removes the installation and guest
 fixture files on exit. The default run returns `ANDROID_PRODUCT_UI_PASS`,
 `ANDROID_PRODUCT_UI_THREE_FEEDS_PASS`, and `INSTRUMENTATION_CODE: -1`.
