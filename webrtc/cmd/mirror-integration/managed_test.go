@@ -1,0 +1,74 @@
+package main
+
+import (
+	"encoding/json"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	webrtcmirror "github.com/dltkddnr04/5w-comma-mirror/webrtc"
+)
+
+func TestManagedControlAndLocalEndpoints(t *testing.T) {
+	broker := webrtcmirror.NewBroker()
+	server := webrtcmirror.NewServer(broker)
+	defer server.Close()
+	state := &readinessState{managed: true}
+	admission := newMediaAdmission(server, state, false, "")
+	admission.driver = server
+	handler := integrationHandler(server, broker, state, true)
+
+	request := func(method, path string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(method, path, nil)
+		r.RemoteAddr = "127.0.0.1:8000"
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, r)
+		return w
+	}
+	if got := request("POST", "/v1/offer").Code; got != 404 {
+		t.Fatalf("managed loopback accepted a viewer route: HTTP %d", got)
+	}
+	if err := admission.SetDriverEnabled(true); err == nil {
+		t.Fatal("driver consent was available before media admission")
+	}
+	if err := admission.SetEnabled(true); err != nil {
+		t.Fatal(err)
+	}
+	if err := admission.SetDriverEnabled(true); err == nil {
+		t.Fatal("driver consent was available without LAN")
+	}
+	state.setLANBinding("wlan0", "192.168.25.43:8769")
+	if err := admission.SetDriverEnabled(true); err != nil {
+		t.Fatal(err)
+	}
+	var active struct {
+		DriverGrant *webrtcmirror.DriverGrant `json:"driver_grant"`
+	}
+	demand := request("GET", "/local/v1/demand")
+	if err := json.Unmarshal(demand.Body.Bytes(), &active); err != nil || active.DriverGrant == nil || !*admission.Status().DriverEnabled {
+		t.Fatalf("local consent was not reflected in demand: %v", err)
+	}
+	if err := admission.SetEnabled(false); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := server.CurrentDriverGrant(); ok || *admission.Status().DriverEnabled {
+		t.Fatal("media disable left driver consent active")
+	}
+}
+
+func TestLocalDriverControlSchema(t *testing.T) {
+	for _, tc := range []struct {
+		body string
+		ok   bool
+	}{
+		{`{"schema":2,"action":"set_driver_enabled","enabled":true}`, true},
+		{`{"schema":2,"action":"set_driver_enabled"}`, false},
+		{`{"schema":2,"action":"set_driver_enabled","enabled":true,"target":"browser"}`, false},
+		{`{"schema":2,"action":"set_driver_enabled","enabled":true,"device_id":"viewer"}`, false},
+	} {
+		_, err := readMICIRequest(strings.NewReader(tc.body + "\n"))
+		if (err == nil) != tc.ok {
+			t.Errorf("unexpected result for %s: %v", tc.body, err)
+		}
+	}
+}

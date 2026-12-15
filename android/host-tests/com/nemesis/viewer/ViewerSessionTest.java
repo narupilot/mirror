@@ -117,10 +117,14 @@ public final class ViewerSessionTest {
         fixture.fire(250);
         fixture.peer().frame();
         fixture.state("receiving", true);
-        try {
-            fixture.session.switchFeed("driver");
-            throw new AssertionError("driver accepted");
-        } catch (IllegalArgumentException expected) { }
+        fixture.session.switchFeed("driver");
+        fixture.state("connecting", false);
+        FakePeer driver = fixture.peer();
+        driver.frame();
+        fixture.state("receiving", true);
+        driver.callback.onClosed(new LanOfferClient.OfferRejectedException(403));
+        driver.frame();
+        fixture.state("permission_denied", false);
         fixture.session.switchFeed("wide");
         FakePeer wide = fixture.peer();
         wide.frame();

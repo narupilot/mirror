@@ -48,8 +48,8 @@ public final class ProductUiInstrumentation extends Instrumentation {
             await(activity::hasWindowFocus, 5000);
             onMain(() -> {
                 require("Enroll sender".equals(state()) && field("textureView") == null);
-                require(!activityLabel("Driver unavailable").isEnabled());
-                require(activityLabel("Try multiview").isEnabled() && thumbnails().isEmpty());
+                require("ui".equals(selected()) && !Boolean.TRUE.equals(field("driverPreview")));
+                require(activityControl("Enable live road thumbnails").isEnabled() && thumbnails().isEmpty());
                 dumpDiagnostics("first-launch");
                 return null;
             });
@@ -93,8 +93,7 @@ public final class ProductUiInstrumentation extends Instrumentation {
             onMain(() -> {
                 require(field("texture") != null);
                 dumpDiagnostics("before-wide-switch");
-                require(activityLabel("Wide Road").getParent() instanceof View);
-                require(((View) activityLabel("Wide Road").getParent()).performClick());
+                require(feedTile("wide").performClick());
                 require("wide".equals(field("selected")) && covered());
                 dumpDiagnostics("after-wide-switch");
                 return null;
@@ -110,7 +109,7 @@ public final class ProductUiInstrumentation extends Instrumentation {
             onMain(() -> {
                 require(field("texture") != null);
                 dumpDiagnostics("before-narrow-switch");
-                require(((View) activityLabel("Narrow Road").getParent()).performClick());
+                require(feedTile("narrow").performClick());
                 require("narrow".equals(field("selected")) && covered());
                 dumpDiagnostics("after-narrow-switch");
                 return null;
@@ -123,7 +122,7 @@ public final class ProductUiInstrumentation extends Instrumentation {
             onMain(() -> {
                 require(field("texture") != null);
                 dumpDiagnostics("before-ui-restore");
-                require(((View) activityLabel("Comma UI").getParent()).performClick());
+                require(feedTile("ui").performClick());
                 require("ui".equals(field("selected")) && covered());
                 dumpDiagnostics("after-ui-restore");
                 return null;
@@ -134,8 +133,8 @@ public final class ProductUiInstrumentation extends Instrumentation {
             if (simultaneousMode) {
                 phase = "simultaneous thumbnail enable";
                 onMain(() -> {
-                    require(activityLabel("Try multiview").performClick());
-                    require(activityLabel("Single view").isEnabled());
+                    require(activityControl("Enable live road thumbnails").performClick());
+                    require(activityControl("Disable live road thumbnails").isEnabled());
                     return null;
                 });
                 await(this::simultaneousRgb, 20000);
@@ -188,8 +187,8 @@ public final class ProductUiInstrumentation extends Instrumentation {
                 Object primaryBeforeToggle = onMain(() -> field("texture"));
                 require(primaryBeforeToggle != null);
                 onMain(() -> {
-                    require(activityLabel("Single view").performClick());
-                    require(activityLabel("Try multiview").isEnabled() && thumbnails().isEmpty());
+                    require(activityControl("Disable live road thumbnails").performClick());
+                    require(activityControl("Enable live road thumbnails").isEnabled() && thumbnails().isEmpty());
                     return null;
                 });
                 await(() -> "wide".equals(selected()) && showingColor(1)
@@ -198,8 +197,8 @@ public final class ProductUiInstrumentation extends Instrumentation {
 
                 phase = "multiview button reinitializes both secondary decoders";
                 onMain(() -> {
-                    require(activityLabel("Try multiview").performClick());
-                    require(activityLabel("Single view").isEnabled());
+                    require(activityControl("Enable live road thumbnails").performClick());
+                    require(activityControl("Disable live road thumbnails").isEnabled());
                     return null;
                 });
                 await(() -> "wide".equals(selected()) && field("texture") == primaryBeforeToggle
@@ -497,7 +496,7 @@ public final class ProductUiInstrumentation extends Instrumentation {
 
     private void openEnrollment() throws Exception {
         onMain(() -> {
-            require(activityLabel("Connection").performClick());
+            require(activityControl("Connection settings").performClick());
             return null;
         });
         await(() -> dialogLabel("Pair and connect") != null, 3000);
@@ -557,10 +556,14 @@ public final class ProductUiInstrumentation extends Instrumentation {
         return false;
     }
 
-    private TextView activityLabel(String label) {
-        View view = find(activity.getWindow().getDecorView(), label, TextView.class);
-        require(view != null);
-        return (TextView) view;
+    private View activityControl(String label) {
+        java.util.ArrayList<View> matches = new java.util.ArrayList<>();
+        activity.getWindow().getDecorView().findViewsWithText(matches, label,
+                View.FIND_VIEWS_WITH_CONTENT_DESCRIPTION);
+        for (View view : matches) {
+            if (label.contentEquals(view.getContentDescription())) return view;
+        }
+        throw new AssertionError("Missing control " + label);
     }
 
     private View dialogLabel(String label) throws Exception {
@@ -584,11 +587,11 @@ public final class ProductUiInstrumentation extends Instrumentation {
         if (roots instanceof Iterable<?>) {
             for (Object value : (Iterable<?>) roots) {
                 View root = (View) value;
-                if (root != activityRoot && find(root, "Connect", Button.class) != null) return root;
+                if (root != activityRoot && find(root, "Pair and connect", Button.class) != null) return root;
             }
         } else if (roots instanceof View[]) {
             for (View root : (View[]) roots) {
-                if (root != activityRoot && find(root, "Connect", Button.class) != null) return root;
+                if (root != activityRoot && find(root, "Pair and connect", Button.class) != null) return root;
             }
         }
         return null;

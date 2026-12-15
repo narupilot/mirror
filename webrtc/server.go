@@ -2,6 +2,8 @@ package webrtcmirror
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -352,6 +354,13 @@ func (s *Subscription) resetDecoder() {
 }
 
 func (b *Broker) Discontinue(feed string, profile Profile, epoch string) error {
+	if feed == "driver" {
+		return errors.New("driver feed requires the owner consent boundary")
+	}
+	return b.discontinue(feed, profile, epoch, DriverGrant{})
+}
+
+func (b *Broker) discontinue(feed string, profile Profile, epoch string, grant DriverGrant) error {
 	if !validFeed(feed) || !validProfile(profile) || epoch == "" {
 		return errors.New("invalid discontinuity metadata")
 	}
@@ -361,7 +370,7 @@ func (b *Broker) Discontinue(feed string, profile Profile, epoch string) error {
 		return errors.New("broker closed")
 	}
 	for _, sub := range b.subs[feed] {
-		if sub.profile != profile {
+		if sub.profile != profile || (feed == "driver" && sub.grant != grant) {
 			continue
 		}
 		if _, replay := sub.seenEpochs[epoch]; replay && epoch != sub.sourceEpoch {
@@ -387,6 +396,15 @@ func (g *driverGate) grant(id string) (DriverGrant, error) {
 	defer g.mu.Unlock()
 	if g.active {
 		return DriverGrant{}, errors.New("driver grant already active")
+	}
+	if g.current.Epoch == 0 {
+		// Separate sender lifetimes so outstanding producer frames from a
+		// prior process cannot match this process's first consent.
+		var seed [8]byte
+		if _, err := rand.Read(seed[:]); err != nil {
+			return DriverGrant{}, err
+		}
+		g.current.Epoch = binary.BigEndian.Uint64(seed[:]) & ((1 << 52) - 1)
 	}
 	g.current = DriverGrant{ID: id, Epoch: g.current.Epoch + 1}
 	g.active = true
@@ -777,13 +795,25 @@ func (s *Server) requestKeyframe(feed string, profile Profile) {
 
 func (s *Server) GrantDriver(id string) (DriverGrant, error) { return s.gate.grant(id) }
 
+func (s *Server) CurrentDriverGrant() (DriverGrant, bool) {
+	s.gate.mu.RLock()
+	defer s.gate.mu.RUnlock()
+	if !s.gate.active {
+		return DriverGrant{}, false
+	}
+	return s.gate.current, true
+}
+
 func (s *Server) RevokeDriver(token DriverGrant) bool {
 	if !s.gate.revoke(token) {
 		return false
 	}
 	s.mu.Lock()
-	sessions := make([]*peerSession, 0, len(s.peers))
+	sessions := make([]*peerSession, 0, len(s.peers)+len(s.pendingPeers))
 	for _, p := range s.peers {
+		sessions = append(sessions, p)
+	}
+	for _, p := range s.pendingPeers {
 		sessions = append(sessions, p)
 	}
 	s.mu.Unlock()
@@ -874,14 +904,34 @@ func (s *Server) handleOffer(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "feed list must match canonical video m-line order", http.StatusBadRequest)
 		return
 	}
-	if containsFeed(feeds, "driver") && (req.DriverGrant == nil || !s.gate.valid(*req.DriverGrant)) {
-		http.Error(w, "driver feed requires current grant", http.StatusForbidden)
-		return
-	}
 	deviceID := LANDeviceID(r.Context())
 	if deviceID != "" && !s.deviceActive(deviceID) {
 		http.Error(w, "device authorization revoked", http.StatusUnauthorized)
 		return
+	}
+	requested := make([]string, 0, len(feeds))
+	for _, feed := range feeds {
+		requested = append(requested, feed.ID)
+	}
+	if deviceID != "" && !s.devices.AllowsFeeds(deviceID, requested) {
+		http.Error(w, "registered viewer feed permission denied", http.StatusForbidden)
+		return
+	}
+	grant := req.DriverGrant
+	if containsFeed(feeds, "driver") {
+		if deviceID != "" {
+			if grant != nil {
+				http.Error(w, "client-supplied driver grant is forbidden", http.StatusForbidden)
+				return
+			}
+			if current, active := s.CurrentDriverGrant(); active {
+				grant = &current
+			}
+		}
+		if grant == nil || !s.gate.valid(*grant) {
+			http.Error(w, "driver feed requires current local consent", http.StatusForbidden)
+			return
+		}
 	}
 	s.mu.Lock()
 	if s.closed || !s.mediaEnabled || len(s.peers)+s.pending >= MaxPeers {
@@ -919,11 +969,6 @@ func (s *Server) handleOffer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := s.next.Add(1)
-	var grant *DriverGrant
-	if req.DriverGrant != nil {
-		copyGrant := *req.DriverGrant
-		grant = &copyGrant
-	}
 	session := &peerSession{id: id, server: s, pc: pc, peerAddr: peer.Addr(), deviceID: deviceID, feeds: make(map[string]*peerFeed), driverGrant: grant, closed: make(chan struct{})}
 	s.mu.Lock()
 	if s.closed || !s.mediaEnabled || !s.deviceActive(deviceID) {
@@ -1061,10 +1106,17 @@ func (s *Server) handleOffer(w http.ResponseWriter, r *http.Request) {
 		s.peers[id] = session
 		return nil
 	}
+	registerAuthorized := func() error {
+		if deviceID == "" {
+			return register()
+		}
+		_, err := s.devices.withActiveFeeds(deviceID, requested, register)
+		return err
+	}
 	if containsFeed(feeds, "driver") {
-		err = s.gate.withValid(*req.DriverGrant, register)
+		err = s.gate.withValid(*grant, registerAuthorized)
 	} else {
-		err = register()
+		err = registerAuthorized()
 	}
 	if err != nil {
 		session.Close()
@@ -1316,7 +1368,15 @@ func (p *peerSession) sendAccessUnit(feed *peerFeed, unit AccessUnit, duration t
 		return writeActive()
 	}
 	return p.server.gate.withValid(feed.grant, func() error {
-		return writeActiveWithSessionState(p, feed, unit, duration)
+		writeDriver := func() error { return writeActiveWithSessionState(p, feed, unit, duration) }
+		if p.deviceID == "" {
+			return writeDriver()
+		}
+		if p.server.devices == nil {
+			return errors.New("device registry unavailable")
+		}
+		_, err := p.server.devices.WithActiveFeed(p.deviceID, "driver", writeDriver)
+		return err
 	})
 }
 
@@ -1368,9 +1428,13 @@ func (p *peerSession) revokeDriver(token DriverGrant) {
 	feed := p.feeds["driver"]
 	delete(p.feeds, "driver")
 	p.driverGrant = nil
+	closePeer := p.deviceID != "" && len(p.feeds) == 0
 	p.mu.Unlock()
 	if feed != nil {
 		feed.sub.Close()
+	}
+	if closePeer {
+		p.Close()
 	}
 }
 func (p *peerSession) connectionStateChanged(state webrtc.PeerConnectionState) {

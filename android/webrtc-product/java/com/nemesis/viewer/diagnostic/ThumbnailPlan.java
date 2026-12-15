@@ -6,25 +6,20 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
 
-/** Bounded product subscription plan. Additional public feeds require explicit UI opt-in. */
+/** Bounded product subscription plan. Driver previews require a separate viewer opt-in. */
 final class ThumbnailPlan {
-    static final int MAX_DECODERS = 3;
-    static final int MAX_SECONDARIES = 2;
+    static final int MAX_DECODERS = 4;
 
-    static List<String> subscriptions(String primary, boolean visible) {
+    static List<String> subscriptions(String primary, boolean visible, boolean driverPreview) {
         if (!FeedSelectorModel.supports(primary)) throw new IllegalArgumentException("Feed unavailable");
         if (!visible) return Collections.emptyList();
         List<String> result = new ArrayList<>(MAX_DECODERS);
         result.add(primary);
         for (String feed : FeedSelectorModel.FEEDS) {
-            if (!feed.equals(primary) && result.size() <= MAX_SECONDARIES) result.add(feed);
+            if (!feed.equals(primary) && (!"driver".equals(feed) || driverPreview)) result.add(feed);
         }
         if (result.size() > MAX_DECODERS) throw new IllegalStateException("decoder budget exceeded");
         return Collections.unmodifiableList(result);
-    }
-
-    static boolean acceptsFrame(String feed, String primary, boolean visible) {
-        return subscriptions(primary, visible).contains(feed);
     }
 
     /**

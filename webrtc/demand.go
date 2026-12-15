@@ -11,6 +11,23 @@ type SubscriberDemand struct {
 // DemandSnapshot returns a fresh, canonical-order snapshot of subscriptions.
 // Zero-count entries are included so a producer can make demand-driven choices.
 func (b *Broker) DemandSnapshot() []SubscriberDemand {
+	return b.demandSnapshot(nil)
+}
+
+// CaptureDemandSnapshot pairs driver rows with the exact consent the producer
+// can use. A pending or retiring subscriber from an older consent cannot start
+// capture after a revoke and new consent.
+func (s *Server) CaptureDemandSnapshot() ([]SubscriberDemand, *DriverGrant) {
+	s.gate.mu.RLock()
+	defer s.gate.mu.RUnlock()
+	if !s.gate.active {
+		return s.broker.demandSnapshot(&DriverGrant{}), nil
+	}
+	grant := s.gate.current
+	return s.broker.demandSnapshot(&grant), &grant
+}
+
+func (b *Broker) demandSnapshot(driverGrant *DriverGrant) []SubscriberDemand {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	result := make([]SubscriberDemand, 0, len(canonicalFeedIDs)*2)
@@ -18,7 +35,10 @@ func (b *Broker) DemandSnapshot() []SubscriberDemand {
 		for _, profile := range [...]Profile{Primary, Secondary} {
 			count := 0
 			for _, sub := range b.subs[feed] {
-				if sub.profile == profile && !sub.closed {
+				if sub.profile != profile || sub.closed {
+					continue
+				}
+				if feed != "driver" || driverGrant == nil || sub.grant == *driverGrant {
 					count++
 				}
 			}

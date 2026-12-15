@@ -139,14 +139,19 @@ verifies its IP SAN. An operator must enroll the sender's certificate or issuer
 through the browser's normal trust mechanism. If the browser rejects the
 certificate, correct trust enrollment before opening the viewer.
 
-Enter the same canonical Base64URL code used by the LAN offer API. For a
-32-byte sender credential it is a 43-character string without padding.
-The page clears the input on submission and keeps the active code only in
-memory. Disconnect or leaving the page forgets it. One public feed opens by
-default. Live previews explicitly request one secondary peer per other public
-feed, keeping at most three peers per page. Focus switches change only the
-affected profiles. A stalled feed is covered until fresh video arrives, and
-transport retries are bounded. An HTTP 401 or 403 clears all active peers.
+MICI에서 발급한 브라우저용 일회용 PIN으로 등록합니다. 등록 자격 증명은
+현재 페이지 메모리에만 보관되며 연결 해제 또는 페이지 종료 시 삭제됩니다.
+기본 화면은 Comma UI입니다. **Live previews**를 켜면 두 전방 카메라를
+별도의 보조 연결로 요청합니다. **Driver preview**를 선택하면 네 번째
+연결을 요청합니다. 송신기는 이 브라우저 등록에 부여된 운전자 영상 권한과
+현재 MICI 로컬 동의를 모두 확인합니다. 동의를 취소하면 운전자 영상 전송이
+종료됩니다. 권한 거부(403)는 해당 화면에만 적용됩니다.
+
+운전자 CMIP 기록은 로컬 송신기에서만 처리합니다. 운전자 기록에 한해
+헤더의 예약 플래그에 비트 0을 세우고 고정 헤더 바로 뒤에 8바이트
+빅엔디언 동의 세대 값을 붙입니다. 등록된 뷰어는 기존 `/v1/offer`에서
+피드 ID `driver`를 요청합니다. 송신기가 현재 동의를 확인하며, 뷰어가
+송수신 요청에 동의 토큰을 포함하면 거부합니다.
 
 `node webrtc/lan_viewer_test.mjs` verifies the browser lifecycle with controlled
 peers. On a disposable Linux runner with noninteractive sudo, Node 22 or newer,

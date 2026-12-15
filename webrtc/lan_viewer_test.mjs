@@ -23,6 +23,13 @@ class Element {
     this.children.splice(before ? this.children.indexOf(before) : this.children.length, 0, item);
     item.parentElement = this;
   }
+  get isConnected() { return Boolean(this.parentElement); }
+  remove() {
+    if (!this.parentElement) return;
+    const siblings = this.parentElement.children;
+    siblings.splice(siblings.indexOf(this), 1);
+    this.parentElement = null;
+  }
   setAttribute() {}
   addEventListener(event, cb) { this.listeners[event] = cb; }
   click() { this.listeners.click?.(); }
@@ -30,7 +37,7 @@ class Element {
   cancelVideoFrameCallback() { this.nextFrame = null; }
 }
 
-const ids = ['status', 'access-code', 'connect', 'disconnect', 'previews', 'stage', 'tiles', 'fullscreen'];
+const ids = ['status', 'access-code', 'connect', 'disconnect', 'previews', 'driver-preview', 'stage', 'tiles', 'fullscreen'];
 const elements = Object.fromEntries(ids.map(id => [id, new Element()]));
 const peers = [];
 let answerFeedOverride = null;
@@ -73,6 +80,7 @@ class Peer {
 }
 
 let roadAllowed = true;
+let driverAllowed = false;
 const offers = [];
 const pairings = [];
 const timers = new Map();
@@ -115,7 +123,7 @@ const context = createContext({
       return {ok: false, status: 401};
     }
     const requestedFeed = body.feeds[0].id;
-    if (!roadAllowed && requestedFeed !== "ui") return {ok: false, status: 403};
+    if ((!roadAllowed && requestedFeed !== "ui") || (requestedFeed === "driver" && !driverAllowed)) return {ok: false, status: 403};
     const answerFeed = answerFeedOverride || requestedFeed;
     const answerMID = answerMIDOverride || '0';
     const answerDirection = answerDirectionOverride || 'sendonly';
@@ -267,5 +275,41 @@ await settle();
 assert.equal(peers.at(-1).answer, undefined);
 assert.equal(peers.at(-1).connectionState, 'closed');
 assert.match(elements.status.textContent, /identity could not be verified/);
+assert.equal(timers.size, 0);
+
+elements.disconnect.click();
+enter('4827-9163');
+await settle();
+assert.equal(cell('driver'), undefined);
+assert.equal(offers.some(offer => offer.id === 'driver'), false);
+const driverPreview = elements['driver-preview'];
+driverPreview.checked = true;
+driverPreview.listeners.change();
+await settle();
+assert.deepEqual(offers.at(-1), {id: 'driver', profile: 'secondary'});
+assert.match(cell('driver').children[1].textContent, /sender permission and local consent/);
+assert.equal(video('driver').srcObject, null);
+driverPreview.checked = false;
+driverPreview.listeners.change();
+assert.equal(cell('driver'), undefined);
+driverAllowed = true;
+driverPreview.checked = true;
+driverPreview.listeners.change();
+await settle();
+const driverPeer = peers.at(-1);
+driverPeer.frame(video('driver'));
+assert(cell('driver').classList.contains('live'));
+assert.equal(peers.filter(peer => peer.connectionState !== 'closed').length, 4);
+driverAllowed = false;
+tick(1500);
+assert.equal(video('driver').srcObject, null);
+assert.equal(driverPeer.connectionState, 'closed');
+tick(500);
+await settle();
+assert.match(cell('driver').children[1].textContent, /sender permission and local consent/);
+assert.equal(peers.filter(peer => peer.connectionState !== 'closed').length, 3);
+elements.disconnect.click();
+assert.equal(driverPreview.checked, false);
+assert.equal(cell('driver'), undefined);
 assert.equal(timers.size, 0);
 console.log('LAN_VIEWER_LIFECYCLE_PASS');

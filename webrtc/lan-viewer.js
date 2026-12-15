@@ -1,9 +1,10 @@
 (() => {
   'use strict';
-  const feeds = { ui: 'Comma UI', wide: 'Wide Road', narrow: 'Narrow Road' };
+  const feeds = { ui: 'Comma UI', wide: 'Wide Road', narrow: 'Narrow Road', driver: 'Driver Monitoring' };
   const $ = id => document.getElementById(id);
   const slots = new Map();
   const pinInput = $('access-code');
+  const driverPreview = $('driver-preview');
   const primaryFeed = 'ui';
   let token = '';
   let focus = false;
@@ -25,7 +26,7 @@
     caption.textContent = label;
     state.className = 'empty';
     cell.append(video, state, caption);
-    $(id === primaryFeed ? 'stage' : 'tiles').append(cell);
+    if (id !== 'driver') $(id === primaryFeed ? 'stage' : 'tiles').append(cell);
     slots.set(id, {id, cell, video, state, failures: 0});
   }
 
@@ -55,6 +56,9 @@
     pinInput.value = '';
     $('connect').disabled = false;
     $('disconnect').disabled = true;
+    driverPreview.checked = false;
+    driverPreview.disabled = true;
+    syncDriverTile();
     for (const slot of slots.values()) {
       stopAttempt(slot);
       slot.failures = 0;
@@ -65,10 +69,20 @@
 
   function desiredProfile(id) {
     if (!token || document.hidden) return null;
+    if (id === 'driver' && !driverPreview.checked) return null;
     return id === primaryFeed ? 'primary' : ($('previews').checked && !focus ? 'secondary' : null);
   }
 
+  function syncDriverTile() {
+    const tiles = $('tiles');
+    const tile = slots.get('driver').cell;
+    tiles.classList.toggle('driver-preview', driverPreview.checked);
+    if (driverPreview.checked && !tile.isConnected) tiles.append(tile);
+    else if (!driverPreview.checked) tile.remove();
+  }
+
   function reconcile() {
+    syncDriverTile();
     for (const [id, slot] of slots) {
       const profile = desiredProfile(id);
       if (profile !== slot.profile) {
@@ -171,7 +185,7 @@
 
   function answerBindsFeed(sdp, expectedMid, feed) {
     if (typeof sdp !== 'string' || typeof expectedMid !== 'string' ||
-        !['ui', 'wide', 'narrow'].includes(feed)) return false;
+        !Object.hasOwn(feeds, feed)) return false;
     const sections = [];
     let section = null;
     for (const line of sdp.split(/\r?\n/)) {
@@ -235,7 +249,9 @@
           status(slot, 'Receiving video', true);
           clearTimeout(attempt.expiry);
           attempt.expiry = setTimeout(() => {
-            if (active()) status(slot, 'Feed unavailable · waiting for fresh frames');
+            if (!active()) return;
+            if (slot.id === 'driver') retry(slot, attempt);
+            else status(slot, 'Feed unavailable · waiting for fresh frames');
           }, freshnessMs);
           attempt.frameCallback = slot.video.requestVideoFrameCallback(presented);
         };
@@ -247,7 +263,9 @@
           clearTimeout(attempt.expiry);
           status(slot, 'Waiting for video');
           attempt.expiry = setTimeout(() => {
-            if (active()) status(slot, 'Feed unavailable · waiting for fresh frames');
+            if (!active()) return;
+            if (slot.id === 'driver') retry(slot, attempt);
+            else status(slot, 'Feed unavailable · waiting for fresh frames');
           }, freshnessMs);
         } else if (['disconnected', 'failed', 'closed'].includes(peer.connectionState)) {
           retry(slot, attempt);
@@ -270,7 +288,9 @@
           return;
         }
         if (response.status === 403) {
-          rejectFeedAttempt(slot, attempt, 'Feed access denied · check sender permissions');
+          rejectFeedAttempt(slot, attempt, slot.id === 'driver'
+            ? 'Driver view requires sender permission and local consent'
+            : 'Feed access denied · check sender permissions');
           return;
         }
         if (!response.ok) throw new Error('Offer rejected');
@@ -318,6 +338,7 @@
         } else {
           const enrolled = await readPairing(response);
           token = enrolled.credential;
+          driverPreview.disabled = false;
           $('disconnect').disabled = false;
           reconcile();
         }
@@ -334,6 +355,10 @@
     if (event.key === 'Enter') $('connect').click();
   });
   $('previews').addEventListener('change', reconcile);
+  driverPreview.addEventListener('change', () => {
+    if (driverPreview.checked) $('previews').checked = true;
+    reconcile();
+  });
   $('disconnect').addEventListener('click', () => disconnect('Disconnected'));
   $('fullscreen').addEventListener('click', () => {
     focus = !focus;

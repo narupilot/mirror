@@ -4,7 +4,7 @@ This separate source set uses the installed app ID
 `io.github.dltkddnr04.commamirror` and HMG-API launch component
 `com.nemesis.viewer.MainActivity`. The product view uses a left icon rail, an
 aspect-fit primary feed, and a canonical right-side stack containing the other
-public feeds plus a passive Driver-unavailable card. At 1920×720 content size,
+feeds. At 1920×720 content size,
 the pane calculator produces an 80px rail, 4px gap, 1408px primary pane, 4px
 gap, and 424px card column. The column heights are 237/238/237px with 4px gaps,
 so integer rounding leaves no unused or overlapping pixels. Other sizes are
@@ -13,23 +13,20 @@ cards cannot meet the minimum touch/layout constraints, the app uses a single
 primary pane and keeps its app-owned rail where it fits. OEM/system bars are
 left to Android and the vehicle.
 
-The initial primary remains Comma UI. Secondary road cards are placeholders
-until the user explicitly enables live road thumbnails. That existing product
-control requests UI, Wide and Narrow as separate, bounded WebRTC sessions;
-each request still passes the sender's TLS, enrollment, per-device scope and
-actual source-availability checks. A sender denial (403) or unavailable source
-or capacity (503) leaves only that feed's tile covered with an unavailable
-state and does not interrupt the other sessions. A 503 retries only that feed
-with bounded exponential backoff up to 32 seconds; permission denial remains
-terminal until an explicit new user attempt. Turning thumbnails off closes
-both secondary sessions; turning them on again is an explicit retry. The
-viewer enforces an absolute three-decoder lease cap,
-including across Activity teardown. The normal launch still requests only the
-selected primary. Driver is a static, non-clickable unavailable card: it is
-not a supported selector, source, subscription, decoder, or remote-input
-target. The decoder's visible dimensions determine each aspect-fit rectangle.
-The activity closes receivers when it loses focus or enters the background,
-and stale or failed sessions cover their own Surface.
+처음에는 Comma UI만 재생합니다. 왼쪽 도구 모음에서 **Enable live road
+thumbnails**를 선택하면 UI, Wide Road, Narrow Road가 각각 독립적으로
+연결됩니다. 운전자 영상은 MICI에서 이 Gen5W 등록 기기에 운전자 영상
+권한을 부여하고 송신기의 로컬 동의를 켠 상태에서만 받을 수 있습니다.
+기본 영상 선택에서 **Driver Monitoring**을 고르거나 같은 메뉴의
+**Start driver preview**를 선택해 운전자 영상을 요청합니다. 별도의
+뷰어 선택에 따라 기본 영상 한 개와 미리보기 세 개를 동시에 열 수 있으며,
+Activity가 교체되는 동안에도 디코더는 최대 네 개만 사용합니다.
+
+권한 거부(403)는 해당 화면만 가리고 사용자가 다시 요청할 때까지 대기합니다.
+소스나 용량 부족(503)은 해당 영상만 최대 32초의 지수 백오프로 재시도합니다.
+앱이 포커스를 잃거나 백그라운드로 전환하면 모든 수신기를 닫습니다.
+화면에 마지막 영상이 표시된 후 새 프레임이 들어오지 않으면 해당 화면을
+가립니다. 영상은 디코더의 표시 크기에 맞춰 비율을 유지합니다.
 For each public feed the receiver keeps separate counts for complete H.264
 access units received, access units that yielded decoder output for the
 Surface, and `TextureView` update callbacks. These use the Android monotonic clock and are
@@ -77,17 +74,9 @@ ICE binds to the route-selected private local interface and accepts the
 enrolled sender's UDP host address. The previous preview's IP and port are
 never used to open cleartext or JPEG connections.
 
-The UI offers Comma UI, Wide Road and Narrow Road focus selection in canonical
-order. Tapping a public secondary card makes it primary; the previous primary
-returns to its canonical secondary position. Other public cards explicitly say
-`No live preview` until the left-rail multiview control is enabled. That
-per-Activity opt-in subscribes only to admitted public road profiles; it does
-not change the default decoder demand. Driver remains unavailable and passive.
-
-This is a bounded software path, not proof that Gen5W can decode three streams
-at once. Until the sender's independently measured hardware capacity permits a
-feed, its card remains explicitly unavailable; there is no JPEG or software
-decoder fallback.
+Gen5W에서 네 개의 스트림을 동시에 디코딩할 수 있는지는 실기기 검증이
+필요합니다. 송신 용량이나 디코더가 부족하면 해당 화면은 가려진 상태를
+유지합니다.
 
 The maintained sender accepts only v2 discovery on UDP 8770, on the enrolled
 interface and subnet, and only advertises the canonical HTTPS port 8769. A

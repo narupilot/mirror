@@ -5,21 +5,20 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 
-/** Three public product feed selectors; only the focused feed is live. */
+/** Canonical product feed order and labels. */
 final class FeedSelectorModel {
     static final List<String> FEEDS = Collections.unmodifiableList(
-            Arrays.asList("ui", "wide", "narrow"));
+            Arrays.asList("ui", "wide", "narrow", "driver"));
 
     static boolean supports(String feed) {
         return FEEDS.contains(feed);
     }
 
-    /** Public secondary selectors retain canonical order; Driver is a separate passive card. */
+    /** Secondary selectors retain canonical order. */
     static List<String> secondaryCards(String primary) {
         if (!supports(primary)) throw new IllegalArgumentException("Feed unavailable");
         List<String> result = new ArrayList<>();
         for (String feed : FEEDS) if (!feed.equals(primary)) result.add(feed);
-        result.add("driver");
         return Collections.unmodifiableList(result);
     }
 
@@ -28,13 +27,16 @@ final class FeedSelectorModel {
             case "ui": return "Comma UI";
             case "wide": return "Wide Road";
             case "narrow": return "Narrow Road";
+            case "driver": return "Driver Monitoring";
             default: throw new IllegalArgumentException("Feed unavailable");
         }
     }
 
     static String previewStatus(String feed, String primary) {
         if (!supports(feed) || !supports(primary)) throw new IllegalArgumentException("Feed unavailable");
-        return feed.equals(primary) ? "Displayed in main view" : "No live preview · tap to view";
+        if (feed.equals(primary)) return "Displayed in main view";
+        return "driver".equals(feed) ? "Sender consent required · tap to view"
+                : "No live preview · tap to view";
     }
 
     private FeedSelectorModel() { }

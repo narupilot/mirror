@@ -385,7 +385,7 @@ func TestDevicePolicyDefaultsPairsToUIAndOwnerCanTightenWithoutAffectingOtherVie
 	if err := registry.SetLabel(first.ID, "bad\nlabel"); err == nil {
 		t.Fatal("control character label accepted")
 	}
-	if err := registry.CompareAndSetScope(first.ID, "ui", 3, "driver"); err == nil {
+	if err := registry.CompareAndSetScope(first.ID, "ui", 3, "invalid"); err == nil {
 		t.Fatal("unsupported scope accepted")
 	}
 	listed := registry.List()

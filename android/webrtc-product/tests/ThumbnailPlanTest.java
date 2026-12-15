@@ -6,33 +6,26 @@ import java.util.Collections;
 public final class ThumbnailPlanTest {
     public static void main(String[] args) {
         for (String primary : FeedSelectorModel.FEEDS) {
-            check(ThumbnailPlan.subscriptions(primary, false).isEmpty(), "background closes all feeds");
-            check(ThumbnailPlan.subscriptions(primary, true).size() == ThumbnailPlan.MAX_DECODERS,
-                    "explicit product opt-in plans all public feeds within the hard cap");
-            check(ThumbnailPlan.subscriptions(primary, true).get(0).equals(primary),
+            check(ThumbnailPlan.subscriptions(primary, false, true).isEmpty(),
+                    "background closes all feeds");
+            check(ThumbnailPlan.subscriptions(primary, true, true).size() == ThumbnailPlan.MAX_DECODERS,
+                    "explicit driver opt-in plans all four feeds within the hard cap");
+            check(ThumbnailPlan.subscriptions(primary, true, true).get(0).equals(primary),
                     "primary remains first");
-            check(ThumbnailPlan.acceptsFrame(primary, primary, true), "focused frame accepted");
-            for (String other : FeedSelectorModel.FEEDS) {
-                if (!other.equals(primary)) {
-                    check(!ThumbnailPlan.acceptsFrame(other, primary, false), "secondary denied until user opt-in");
-                    check(ThumbnailPlan.acceptsFrame(other, primary, true), "visible secondary may be requested");
-                    check(!ThumbnailPlan.acceptsFrame(other, primary, false), "background frame denied");
-                }
-            }
+            check(ThumbnailPlan.subscriptions(primary, true, false).contains("driver") ==
+                    "driver".equals(primary), "driver appears only as an explicitly requested feed");
         }
-        for (String forbidden : Arrays.asList("driver", "unknown")) {
-            try {
-                ThumbnailPlan.subscriptions(forbidden, true);
-                throw new AssertionError("accepted unavailable feed " + forbidden);
-            } catch (IllegalArgumentException expected) { }
-        }
+        try {
+            ThumbnailPlan.subscriptions("unknown", true, true);
+            throw new AssertionError("accepted unknown feed");
+        } catch (IllegalArgumentException expected) { }
         testDefaultSingleViewAndExplicitPublicPlan();
         testMultiLeaseCapAndDuplicates();
         testStartupPacesOnlyNewThumbnails();
         testSurfaceRecoveryBackoff();
         testEarlierRetryWakeIsNeverMovedLater();
         testRetryDecisionPreservesStartupAndPerFeedScheduling();
-        check(ThumbnailPlan.subscriptions("wide", true).equals(Arrays.asList("wide", "ui", "narrow")),
+        check(ThumbnailPlan.subscriptions("wide", true, false).equals(Arrays.asList("wide", "ui", "narrow")),
                 "moving Wide to primary preserves canonical thumbnail order");
         check(Arrays.equals(ProductConnection.fit(120, 64, 536, 240), new int[]{120, 53}),
                 "wide UI is letterboxed in the thumbnail");
@@ -44,16 +37,16 @@ public final class ThumbnailPlanTest {
 
     private static void testDefaultSingleViewAndExplicitPublicPlan() {
         ThumbnailPlan.Leases leases = new ThumbnailPlan.Leases();
-        check(ThumbnailPlan.subscriptions("ui", false).isEmpty(),
+        check(ThumbnailPlan.subscriptions("ui", false, false).isEmpty(),
                 "normal product launch keeps secondary demand off");
-        check(ThumbnailPlan.subscriptions("ui", true).equals(Arrays.asList("ui", "wide", "narrow")),
+        check(ThumbnailPlan.subscriptions("ui", true, false).equals(Arrays.asList("ui", "wide", "narrow")),
                 "the user-facing opt-in plans three public sessions");
         check(leases.available("ui") && leases.acquire("ui"), "initial primary lease acquired");
         check(!leases.acquire("ui"), "duplicate acquisition rejected");
         check(leases.acquire("wide"), "explicitly requested wide gets its own lease");
         check(leases.acquire("narrow"), "explicitly requested narrow gets its own lease");
-        check(!leases.acquire("driver"), "Driver never receives a lease");
-        check(!leases.available("ui") && !leases.acquire("ui"), "hard cap rejects fourth decoder");
+        check(leases.acquire("driver"), "driver opt-in can lease the fourth decoder");
+        check(!leases.available("driver") && !leases.acquire("driver"), "driver gets one lease");
         // The owner releases only after its Surface has detached.
         leases.release("wide");
         check(leases.available("wide") && leases.acquire("wide"), "released tile can be reacquired");
@@ -66,8 +59,9 @@ public final class ThumbnailPlanTest {
         check(leases.acquire("wide"), "first secondary acquired");
         check(!leases.acquire("wide"), "same feed cannot be leased twice");
         check(leases.acquire("narrow"), "second secondary acquired");
+        check(leases.available("driver") && leases.acquire("driver"), "fourth feed can be acquired");
         check(!leases.available("ui"), "leased feed unavailable");
-        check(!leases.acquire("ui"), "fourth lease rejected");
+        check(!leases.acquire("ui"), "duplicate lease rejected");
         leases.release("wide");
         check(leases.available("wide"), "released secondary slot available");
         check(leases.acquire("wide"), "released secondary can be reacquired");
@@ -76,13 +70,13 @@ public final class ThumbnailPlanTest {
 
     private static void testUnsupportedLeaseFeeds() {
         ThumbnailPlan.Leases leases = new ThumbnailPlan.Leases();
-        for (String forbidden : Arrays.asList("driver", "unknown", "")) {
+        for (String forbidden : Arrays.asList("unknown", "")) {
             check(!leases.available(forbidden), "unsupported feed unavailable: " + forbidden);
             check(!leases.acquire(forbidden), "unsupported feed denied: " + forbidden);
         }
         check(leases.acquire("ui"), "denied feeds consume no lease slots");
-        leases.release("driver");
-        check(leases.acquire("wide"), "unsupported release does not consume the bounded public slot");
+        leases.release("unknown");
+        check(leases.acquire("wide"), "unsupported release does not consume a lease slot");
     }
 
     private static void testStartupPacesOnlyNewThumbnails() {

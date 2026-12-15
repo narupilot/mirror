@@ -26,6 +26,7 @@ import (
 )
 
 type readinessState struct {
+	managed            bool
 	mu                 sync.Mutex
 	ready              bool
 	httpAddress        string
@@ -35,7 +36,7 @@ type readinessState struct {
 	publisherConnected bool
 	framesPublished    uint64
 	lastFrameAt        time.Time
-	ingress            [3][2]ingressLaneStats
+	ingress            [4][2]ingressLaneStats
 	lastError          string
 }
 
@@ -45,7 +46,7 @@ const (
 	miciIngressMaxFPS  = 120 // matches the bounded MICI client contract
 )
 
-var miciFeedNames = [3]string{"ui", "wide", "narrow"}
+var miciFeedNames = [...]string{"ui", "wide", "narrow", "driver"}
 
 type ingressLaneStats struct {
 	lastFrameAt time.Time
@@ -61,6 +62,8 @@ func ingressLane(feed string, profile webrtcmirror.Profile) (int, int, bool) {
 		feedIndex = 1
 	case "narrow":
 		feedIndex = 2
+	case "driver":
+		feedIndex = 3
 	default:
 		return 0, 0, false
 	}
@@ -131,7 +134,8 @@ func (s *readinessState) recordEnvelope(envelope webrtcmirror.SourceEnvelope) {
 
 func (s *readinessState) recordEnvelopeAt(envelope webrtcmirror.SourceEnvelope, now time.Time) {
 	feedIndex, profileIndex, validLane := ingressLane(envelope.Feed, envelope.Profile)
-	if !validLane || (envelope.Kind != "idr" && envelope.Kind != "p") {
+	if !validLane || (envelope.Kind != "idr" && envelope.Kind != "p") ||
+		(envelope.Feed == "driver" && (!s.managed || envelope.DriverGrantEpoch == 0)) {
 		return
 	}
 	s.mu.Lock()
@@ -197,6 +201,9 @@ func (s *readinessState) miciSnapshotAt(now time.Time) miciObserved {
 		lastError: s.lastError,
 	}
 	for feedIndex, feed := range miciFeedNames {
+		if feed == "driver" && !s.managed {
+			continue
+		}
 		row := miciFeedIngress{Feed: feed}
 		if feedIndex < len(s.ingress) {
 			row.PrimaryIngressFPS, row.PrimaryFrameAgeMS = ingressLaneSnapshot(s.ingress[feedIndex][0], now)
@@ -239,6 +246,7 @@ func ingressLaneSnapshot(lane ingressLaneStats, now time.Time) (*float64, *int64
 
 type cmipPublisher struct {
 	broker      *webrtcmirror.Broker
+	driver      *webrtcmirror.Server
 	state       *readinessState
 	performance *localPerformance
 	admission   *mediaAdmission
@@ -249,11 +257,10 @@ type cmipPublisher struct {
 	handlers    sync.WaitGroup
 }
 
-// The first complete IDR on a loopback connection claims exactly one public
-// feed/profile producer lane. Three public feeds times two profiles is the
-// fixed producer bound. One additional bounded connection is reserved for
+// The first complete IDR on a loopback connection claims one feed/profile
+// producer lane. One additional bounded connection is reserved for
 // the short-lived listener readiness probe used before demand begins.
-const maxCMIPProducerLanes = 6
+const maxCMIPProducerLanes = 2 * len(miciFeedNames)
 const maxCMIPConnections = maxCMIPProducerLanes + 1
 
 type cmipProducerIdentity struct {
@@ -391,7 +398,7 @@ func (p *cmipPublisher) handleReservedConnection(conn net.Conn) {
 		}
 		return
 	}
-	if first.Feed == "driver" {
+	if first.Feed == "driver" && p.driver == nil {
 		if p.state != nil {
 			p.state.recordError(errors.New("mirror integration rejects Driver feed"))
 		}
@@ -451,24 +458,26 @@ func (p *cmipPublisher) processConnection(conn net.Conn, identity cmipProducerId
 			return
 		}
 		sequence = envelope.Sequence
-		if envelope.Feed == "driver" {
-			if p.state != nil {
-				p.state.recordError(errors.New("mirror integration rejects Driver feed"))
-			}
-			return
-		}
 		if p.admission == nil || p.admission.Enabled() {
 			if p.performance != nil {
 				p.performance.observe(envelope)
 			}
-			if err := p.broker.PublishEnvelope(envelope); err != nil {
-				if p.state != nil {
-					p.state.recordError(fmt.Errorf("CMIP record rejected: %w", err))
+			if envelope.Feed == "driver" {
+				// Revocation may race a packet already queued by the producer.
+				// The server fences the exact grant again at publication.
+				if p.driver != nil && p.driver.PublishSourceEnvelope(envelope) == nil && p.state != nil {
+					p.state.recordEnvelope(envelope)
 				}
-				return
-			}
-			if p.state != nil {
-				p.state.recordEnvelope(envelope)
+			} else {
+				if err := p.broker.PublishEnvelope(envelope); err != nil {
+					if p.state != nil {
+						p.state.recordError(fmt.Errorf("CMIP record rejected: %w", err))
+					}
+					return
+				}
+				if p.state != nil {
+					p.state.recordEnvelope(envelope)
+				}
 			}
 		}
 		next, err := webrtcmirror.ReadSourceEnvelope(conn)
@@ -506,7 +515,8 @@ func localOnly(next http.Handler) http.Handler {
 	})
 }
 
-func integrationHandler(server *webrtcmirror.Server, broker *webrtcmirror.Broker, state *readinessState) http.Handler {
+func integrationHandler(server *webrtcmirror.Server, broker *webrtcmirror.Broker, state *readinessState, managed ...bool) http.Handler {
+	product := len(managed) > 0 && managed[0]
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /local/v1/readiness", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -514,10 +524,16 @@ func integrationHandler(server *webrtcmirror.Server, broker *webrtcmirror.Broker
 		_ = json.NewEncoder(w).Encode(state.snapshot())
 	})
 	mux.HandleFunc("GET /local/v1/demand", func(w http.ResponseWriter, _ *http.Request) {
-		all := broker.DemandSnapshot()
-		feeds := make([]webrtcmirror.SubscriberDemand, 0, 6)
+		var all []webrtcmirror.SubscriberDemand
+		var grant *webrtcmirror.DriverGrant
+		if product {
+			all, grant = server.CaptureDemandSnapshot()
+		} else {
+			all = broker.DemandSnapshot()
+		}
+		feeds := make([]webrtcmirror.SubscriberDemand, 0, maxCMIPProducerLanes)
 		for _, demand := range all {
-			if demand.Feed != "driver" {
+			if demand.Feed != "driver" || grant != nil {
 				feeds = append(feeds, demand)
 			}
 		}
@@ -527,10 +543,13 @@ func integrationHandler(server *webrtcmirror.Server, broker *webrtcmirror.Broker
 			Feeds            []webrtcmirror.SubscriberDemand `json:"feeds"`
 			KeyframeRequests []webrtcmirror.KeyframeRequest  `json:"keyframe_requests"`
 			ReceiverFeedback []webrtcmirror.ReceiverFeedback `json:"receiver_feedback"`
-		}{Feeds: feeds, KeyframeRequests: server.TakeKeyframeRequests(),
+			DriverGrant      *webrtcmirror.DriverGrant       `json:"driver_grant,omitempty"`
+		}{Feeds: feeds, DriverGrant: grant, KeyframeRequests: server.TakeKeyframeRequests(),
 			ReceiverFeedback: server.ReceiverFeedbackSnapshot(all)})
 	})
-	mux.Handle("/", server.DevelopmentHandler())
+	if !product {
+		mux.Handle("/", server.DevelopmentHandler())
+	}
 	return localOnly(mux)
 }
 
@@ -540,7 +559,12 @@ func main() {
 	lanConfigPath := flag.String("lan-config", "", "explicit JSON config enabling authenticated private-LAN HTTPS offers")
 	performancePath := flag.String("local-performance-log", "", "new private metadata log for loopback runs only")
 	miciSocketPath := flag.String("mici-socket", "", "optional owner-private Mici control socket (normally /data/5w-comma-mirror-webrtc/private/mici.sock)")
+	managed := flag.Bool("managed", false, "disable the unauthenticated loopback viewer")
+	parentPID := flag.Int("parent-pid", 0, "stop when the product supervisor exits")
 	flag.Parse()
+	if *managed && (*miciSocketPath == "" || *parentPID <= 1 || os.Getppid() != *parentPID) {
+		log.Fatal("managed startup requires a live supervisor and owner-local Mici socket")
+	}
 	if *performancePath != "" && *lanConfigPath != "" {
 		log.Fatal("performance tracing is unavailable with LAN signaling")
 	}
@@ -572,13 +596,15 @@ func main() {
 	var lan *webrtcmirror.LANSignaling
 	var lanDiscovery *webrtcmirror.LANDiscovery
 	var lanInterface, lanBindAddress string
-	if *lanConfigPath != "" {
-		if *miciSocketPath == "" {
-			log.Fatal("LAN pairing requires the owner-local Mici control socket")
-		}
+	if *miciSocketPath != "" && (*managed || *lanConfigPath != "") {
 		devices, err = webrtcmirror.OpenDeviceRegistry(filepath.Join(filepath.Dir(*miciSocketPath), "mici.devices"))
 		if err != nil {
 			log.Fatal("device registry unavailable: ", err)
+		}
+	}
+	if *lanConfigPath != "" {
+		if devices == nil {
+			log.Fatal("LAN pairing requires the owner-local Mici control socket")
 		}
 		configBytes, readErr := os.ReadFile(*lanConfigPath)
 		if readErr != nil || len(configBytes) > 16*1024 {
@@ -620,7 +646,7 @@ func main() {
 			lanDiscovery = nil
 		}
 	}
-	state := &readinessState{ready: false, httpAddress: httpListener.Addr().String(), publisherAddress: publisherListener.Addr().String()}
+	state := &readinessState{managed: *managed, ready: false, httpAddress: httpListener.Addr().String(), publisherAddress: publisherListener.Addr().String()}
 	initialMediaEnabled := *miciSocketPath == ""
 	mediaStatePath := ""
 	if *miciSocketPath != "" {
@@ -637,6 +663,10 @@ func main() {
 	admission.devices = devices
 	admission.pairing = pairing
 	publisher := &cmipPublisher{broker: broker, state: state, performance: performance, admission: admission}
+	if *managed && lan != nil {
+		admission.driver = server
+		publisher.driver = server
+	}
 	var mici *miciControlServer
 	if *miciSocketPath != "" {
 		mici, err = listenMICISocket(*miciSocketPath, admission)
@@ -645,7 +675,7 @@ func main() {
 		}
 	}
 	httpServer := &http.Server{
-		Handler:           integrationHandler(server, broker, state),
+		Handler:           integrationHandler(server, broker, state, *managed),
 		ReadHeaderTimeout: 3 * time.Second,
 		ReadTimeout:       10 * time.Second,
 		WriteTimeout:      10 * time.Second,
@@ -653,6 +683,23 @@ func main() {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	if *managed {
+		go func() {
+			ticker := time.NewTicker(time.Second)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-ticker.C:
+					if os.Getppid() != *parentPID {
+						stop()
+						return
+					}
+				}
+			}
+		}()
+	}
 	if mici != nil {
 		go func() {
 			if serveErr := mici.Serve(ctx.Done()); serveErr != nil {
