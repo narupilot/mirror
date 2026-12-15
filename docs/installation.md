@@ -2,7 +2,16 @@
 
 현재 제품은 WebRTC 전용입니다. 이전 JPEG/HTTP 앱과 송신기는 더 이상 빌드하거나 지원하지 않으며 JPEG에서의 제자리 마이그레이션이나 대체 경로는 없습니다. 과거 GitHub 릴리스는 이력 산출물로 보존합니다.
 
-## comma four 송신기
+## NaruPilot Dev 내장 송신기
+
+정차 상태에서 [Dev 설치 채널](https://github.com/narupilot/narupilot/tree/dev)의 배포 커밋과 [Mirror 패치 버전](https://github.com/narupilot/narupilot/blob/dev-source/docs/patches/mirror.md)을 구분합니다. PR 병합만으로 설치 채널은 갱신되지 않습니다. 배포 보류 시 소스 브랜치를 직접 설치하지 않습니다.
+
+1. 내장 버전에서는 comma four의 manager가 송신기를 시작합니다. 아래 독립 설치기나 ZoomPilot 캡처 패치를 중복 적용하지 않습니다. **Mirror → mirroring**으로 공유를 켜고 동일한 사설 Wi-Fi에서 주소를 확인합니다.
+2. 신뢰하는 로컬 경로로 송신기의 `/data/narupilot-mirror/viewer-enrollment.json`만 옮깁니다. 개인 키나 상태 디렉터리를 복사하지 않습니다. 뷰어의 **Connection settings → Choose local enrollment file**에서 가져옵니다. 탐색은 주소만 제안합니다.
+3. MICI에서 **Gen5W → Create PIN**을 선택하고 뷰어에서 8자리 번호를 입력해 **Pair and connect**를 누릅니다. 기본은 UI 전용입니다. **devices → access**에서 기기와 권한을 확인합니다. 광각·협각은 도로 카메라 권한이 필요합니다. 운전자 영상은 해당 기기 권한, 송신기 **cabin cam** 동의와 뷰어의 명시적 미리보기 선택을 모두 요구합니다.
+4. 시험 종료 시 공유를 끄고 필요하면 해당 기기 권한을 철회합니다. 송신기 변경은 승인된 Dev 배포로만 진행합니다. 장애 시 공유를 중지하고 이전 검증된 Dev 배포의 지원되는 복구 절차를 따릅니다. Stable 전환이나 루트 파일 변경으로 복구하지 않습니다.
+
+## 독립 ZoomPilot 송신기 전용
 
 신뢰된 main의 성공한 Actions 실행에서 검토된 `webrtc-sender-stage-unsigned` 산출물을 사용합니다. 독립적으로 검토한 출처의 아카이브 다이제스트를 확인한 뒤 [WebRTC 송신기 설치](webrtc-sender-installation.md)에 설명된 번들 `install.sh` 절차를 사용합니다. 일반 파일 배치 경로는 비활성 상태입니다. 통합 정차 시험 작업에는 별도의 정확한 계획 승인, 실제 대상 근거, 비공개 TLS 등록 및 호환성 런타임 검사가 필요합니다. 실행 중인 유닛은 systemd의 제한된 실패 재시작 정책을 사용하며 부팅 자동 시작을 활성화하지 않습니다.
 
@@ -23,9 +32,9 @@
 [APK 서명](signing.md)에 설명된 보호된 서명 워크플로를 사용해 서명된 WebRTC 제품 APK와 NEMESIS Manager/USB 아카이브를 생성합니다. 미서명 Actions 후보는 설치 가능한 업데이트가 아닙니다. 기존 패키지 ID와 서명 인증서를 유지합니다. NEMESIS 설치 및 업데이트 동작은 여전히 정차 상태 Gen5W 검사가 필요합니다.
 
 1. 아카이브 체크섬과 서명 APK 인증서를 문서화된 지문과 비교하여 검증합니다.
-2. 현재 설치한 앱이 종료된 JPEG 빌드라면 먼저 NEMESIS에서 제거합니다. WebRTC 앱은 기존 런타임이나 설정을 마이그레이션하지 않습니다. 이후 기존 Manager를 통해 NEMESIS USB 패키지를 설치합니다.
+2. preview.2는 신규 설치로 검증합니다. 기존 버전과 인증서를 확인하고 복구용 서명 패키지를 확보합니다. Manager의 `comma.mirror.zip` 또는 USB의 `comma.mirror-usb.zip` 중 하나만 사용합니다. 순정 앱 목록에는 별도로 [작성자 서명된 HMG-API 모듈](../launcher/README.md)이 필요합니다. APK만으로 타일이 등록되지 않습니다. 대상 매핑과 모듈 ID를 확인하고 중복 설치하지 않습니다.
 3. 뷰어 설정에서 로컬 `viewer-enrollment.json` 인증서·주소를 가져와 검토한 뒤 comma MICI 패널의 **Gen5W enrollment**에서 발급한 현재 8자리 PIN을 입력합니다. Browser PIN은 사용하지 않습니다. 페어링은 독립적으로 철회 가능한 Gen5W 자격 증명을 생성합니다. 탐색은 주소만 제안하며 신뢰나 접근 권한을 등록하지 않습니다.
 4. 정차 상태에서 실제 영상, 화면비 유지, 오래된 프레임 제거 및 순정 경고·후방 카메라 우선순위를 확인합니다.
-5. 정기적으로 사용하기 전에 대상에서 업데이트 및 제거 롤백을 검증합니다.
+5. 제거 시 타일 모듈을 먼저 비활성화·제거하고 적용한 뒤 앱을 제거합니다. 목록에 잔여 항목이 없는지 확인합니다. 복구 시 이전 검증된 서명본을 새로 설치하고 재등록합니다. 설정 이전, 강제 다운그레이드, 버전 간 자동 갱신을 가정하지 않습니다.
 
 이 절차는 실기기 인수 단계이며 대상 기기가 통과했다는 주장이 아닙니다.
