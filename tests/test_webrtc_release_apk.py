@@ -76,10 +76,10 @@ class WebRtcReleaseTests(unittest.TestCase):
 
     def test_nemesis_version_only_changes_version_field(self):
         d = (ROOT / "nemesis/NEMESIS.data").read_bytes()
-        self.assertEqual(release_version(VERSION), "0.2.0.4")
+        self.assertEqual(release_version(VERSION), "0.2.0.5")
         self.assertEqual(release_version("0.2.0"), "0.2.0.999")
         changed = versioned_descriptor(d, release_version(VERSION))
-        self.assertEqual(changed, d.replace(b"package-version=0.2.0.0", b"package-version=0.2.0.4"))
+        self.assertEqual(changed, d.replace(b"package-version=0.2.0.0", b"package-version=0.2.0.5"))
         self.assertEqual(versioned_descriptor(d, None), d)
         for bad in ("0.2.0-dev", "0.2.0-preview.999"):
             with self.assertRaises(ValueError):

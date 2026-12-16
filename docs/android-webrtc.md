@@ -15,7 +15,7 @@
 ```sh
 bash scripts/build_webrtc_product_candidate.sh \
   armeabi-v7a /path/to/libcomma_receiver.so /path/to/android-elf.json \
-  0.2.0-preview.4 9 /tmp/CommaMirrorWebRtc-unsigned.apk
+  0.2.0-preview.5 10 /tmp/CommaMirrorWebRtc-unsigned.apk
 ```
 
 스크립트는 JNI 감사 해시, 앱 식별자, 런처 액티비티, API 수준, 권한 및 DEX 내용을 검증합니다. 서명하거나 설치하지는 않습니다. 배포는 보호된 워크플로와 기존에 고정된 APK 인증서를 사용합니다. [서명](signing.md)을 참고하세요.
