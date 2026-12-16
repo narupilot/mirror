@@ -222,9 +222,9 @@ func (m *mediaAdmission) SetEnabled(enabled bool) error {
 		m.server.SetMediaEnabled(enabled)
 	}
 	if !enabled {
-		return m.clearDriverScopes()
+		return nil
 	}
-	return nil
+	return m.restoreDriverGrantLocked()
 }
 
 func (m *mediaAdmission) revokeDriver() {
@@ -359,6 +359,37 @@ func (m *mediaAdmission) SetDeviceScope(id, expectedScope string, expectedRevisi
 	return nil
 }
 
+// RestorePersistedDriverGrant reopens a fresh process-local epoch only when
+// a persisted owner grant exists and the managed LAN service is ready.
+func (m *mediaAdmission) RestorePersistedDriverGrant() error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.restoreDriverGrantLocked()
+}
+
+func (m *mediaAdmission) restoreDriverGrantLocked() error {
+	if !m.enabled || m.driver == nil || m.devices == nil || m.state == nil || !m.state.managed ||
+		m.state.miciSnapshot().bindAddress == "" {
+		return nil
+	}
+	for _, device := range m.devices.List() {
+		if device.Scope == "driver" {
+			if _, active := m.driver.CurrentDriverGrant(); active {
+				return nil
+			}
+			var id [16]byte
+			if _, err := rand.Read(id[:]); err != nil {
+				return errors.New("persisted driver grant could not be restored")
+			}
+			if _, err := m.driver.GrantDriver(hex.EncodeToString(id[:])); err != nil {
+				return errors.New("persisted driver grant could not be restored")
+			}
+			return nil
+		}
+	}
+	return nil
+}
+
 func (m *mediaAdmission) driverGrant() (webrtcmirror.DriverGrant, bool) {
 	if m.driver == nil {
 		return webrtcmirror.DriverGrant{}, false
@@ -376,22 +407,6 @@ func (m *mediaAdmission) revokeDriverIfUnused() {
 		}
 	}
 	m.revokeDriver()
-}
-
-// Disable live consent even if a private registry write fails. The next
-// grant refuses to reopen any other uncleared device's consent.
-func (m *mediaAdmission) clearDriverScopes() error {
-	if m.devices == nil {
-		return nil
-	}
-	for _, device := range m.devices.List() {
-		if device.Scope == "driver" {
-			if err := m.devices.CompareAndSetScope(device.ID, "driver", device.PolicyRevision, "road"); err != nil {
-				return errors.New("driver consent could not be cleared")
-			}
-		}
-	}
-	return nil
 }
 
 type miciObserved struct {

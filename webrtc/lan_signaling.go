@@ -93,6 +93,10 @@ func NewLANSignalingWithServer(broker *Broker, server *Server, cfg LANSignalingC
 
 func (s *LANSignaling) Revoke() { s.gate.Revoke() }
 
+func (s *LANSignaling) SetInitialGen5WPolicy(activate func(DeviceInfo) bool) {
+	s.gate.SetInitialGen5WPolicy(activate)
+}
+
 func (s *LANSignaling) ListenAndServe(ctx context.Context) error {
 	return s.ListenAndServeReady(ctx, nil)
 }

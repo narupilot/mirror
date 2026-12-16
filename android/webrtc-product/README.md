@@ -65,7 +65,7 @@ from the maintained JNI validation artifact. From the repository root:
 ```sh
 bash scripts/build_webrtc_product_candidate.sh \
   armeabi-v7a /tmp/jni-artifact/libcomma_receiver.so \
-  /tmp/jni-artifact/android-elf.json 0.2.0-preview.4 9 \
+  /tmp/jni-artifact/android-elf.json 0.2.0-preview.5 10 \
   /tmp/CommaMirrorWebRtc-unsigned.apk
 ```
 

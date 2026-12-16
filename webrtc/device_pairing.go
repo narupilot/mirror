@@ -29,11 +29,10 @@ const (
 	maxRegistryBytes = 16 * 1024
 )
 
-// Retained only to read existing registry entries. New pairings do not claim
-// a client class; permissions are assigned by the local owner.
+// A receiver class is a pairing preference, never proof of device identity.
 const (
-	legacyBrowserType = "browser"
-	legacyGen5WType   = "gen5w"
+	browserType = "browser"
+	gen5WType   = "gen5w"
 )
 
 type pairedDevice struct {
@@ -44,6 +43,7 @@ type pairedDevice struct {
 	Scope      string `json:"scope,omitempty"`
 	Revision   uint64 `json:"policy_revision,omitempty"`
 	ClientType string `json:"client_type,omitempty"`
+	Persistent bool   `json:"persistent_consent,omitempty"`
 }
 
 type deviceRegistryDocument struct {
@@ -123,6 +123,12 @@ func OpenDeviceRegistry(path string) (*DeviceRegistry, error) {
 	if subtle.ConstantTimeCompare(canonical, data) != 1 {
 		return nil, errors.New("device registry encoding is not canonical")
 	}
+	reservedLabels := make(map[string]struct{}, len(document.Devices))
+	for _, device := range document.Devices {
+		if device.Label != "" {
+			reservedLabels[device.Label] = struct{}{}
+		}
+	}
 	for _, device := range document.Devices {
 		if !validDeviceID(device.ID) || !validDigestHex(device.Hash) || device.CreatedAt <= 0 {
 			return nil, errors.New("device registry entry is invalid")
@@ -136,12 +142,20 @@ func OpenDeviceRegistry(path string) (*DeviceRegistry, error) {
 		if device.Scope != "" && !validDeviceScope(device.Scope) {
 			return nil, errors.New("device registry scope is invalid")
 		}
-		if device.ClientType != "" && !validLegacyClientType(device.ClientType) {
+		if device.ClientType != "" && !validClientType(device.ClientType) {
 			return nil, errors.New("device registry client type is invalid")
 		}
-		// Driver consent is a live, local decision. A restarted sender must
-		// never revive it when another viewer is subsequently granted access.
-		if device.Scope == "driver" {
+		if device.Label == "" {
+			base := "Viewer"
+			if device.ClientType == gen5WType {
+				base = "Gen5W"
+			}
+			device.Label = uniqueLabelInSet(reservedLabels, base)
+			reservedLabels[device.Label] = struct{}{}
+		}
+		// Older driver grants were one-shot. Only grants explicitly saved by the
+		// MICI owner flow survive a sender restart.
+		if device.Scope == "driver" && !device.Persistent {
 			if device.Revision == ^uint64(0) {
 				return nil, errors.New("device policy revision exhausted")
 			}
@@ -188,8 +202,8 @@ func validDeviceScope(scope string) bool {
 	return scope == "ui" || scope == "road" || scope == "driver"
 }
 
-func validLegacyClientType(target string) bool {
-	return target == legacyBrowserType || target == legacyGen5WType
+func validClientType(target string) bool {
+	return target == browserType || target == gen5WType
 }
 
 // Registrations created before per-device scopes could receive road views.
@@ -201,19 +215,8 @@ func effectiveDeviceScope(scope string) string {
 	return scope
 }
 
-func defaultDeviceLabel(id string) string {
-	if len(id) > 6 {
-		id = id[:6]
-	}
-	return "Viewer " + id
-}
-
 func deviceInfo(device pairedDevice) DeviceInfo {
-	label := device.Label
-	if label == "" {
-		label = defaultDeviceLabel(device.ID)
-	}
-	return DeviceInfo{ID: device.ID, CreatedAt: device.CreatedAt, Label: label,
+	return DeviceInfo{ID: device.ID, CreatedAt: device.CreatedAt, Label: device.Label,
 		Scope: effectiveDeviceScope(device.Scope), PolicyRevision: device.Revision}
 }
 
@@ -266,6 +269,16 @@ func (r *DeviceRegistry) persistLocked(next map[string]pairedDevice) error {
 }
 
 func (r *DeviceRegistry) Pair() (DeviceInfo, string, error) {
+	return r.pairIdentified("Viewer", browserType, false)
+}
+
+// pairIdentified persists a non-authoritative receiver class and a unique
+// default display label. A caller may request the initial Gen5W cabin grant
+// only after validating its own pairing and managed-policy gates.
+func (r *DeviceRegistry) pairIdentified(label, clientType string, defaultGen5WDriver bool) (DeviceInfo, string, error) {
+	if !validDeviceLabel(label) || !validClientType(clientType) {
+		return DeviceInfo{}, "", errors.New("invalid paired receiver identity")
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if len(r.devices) >= maxPairedDevices {
@@ -281,7 +294,14 @@ func (r *DeviceRegistry) Pair() (DeviceInfo, string, error) {
 	}
 	id := base64.RawURLEncoding.EncodeToString(idBytes)
 	digest := sha256.Sum256(secret)
-	device := pairedDevice{ID: id, Hash: hex.EncodeToString(digest[:]), CreatedAt: time.Now().Unix(), Scope: "road"}
+	scope := "road"
+	if clientType == gen5WType && defaultGen5WDriver {
+		scope = "driver"
+	}
+	label = uniqueDeviceLabel(r.devices, label)
+	device := pairedDevice{ID: id, Hash: hex.EncodeToString(digest[:]), CreatedAt: time.Now().Unix(),
+		Label: label, Scope: scope, ClientType: clientType,
+		Persistent: clientType == gen5WType && scope == "driver"}
 	next := make(map[string]pairedDevice, len(r.devices)+1)
 	for key, value := range r.devices {
 		next[key] = value
@@ -290,8 +310,29 @@ func (r *DeviceRegistry) Pair() (DeviceInfo, string, error) {
 	if err := r.persistLocked(next); err != nil {
 		return DeviceInfo{}, "", err
 	}
-	r.auth[id] = &deviceAuthorization{active: true, scope: "road"}
+	r.auth[id] = &deviceAuthorization{active: true, scope: scope}
 	return deviceInfo(device), base64.RawURLEncoding.EncodeToString(secret), nil
+}
+
+func uniqueDeviceLabel(devices map[string]pairedDevice, base string) string {
+	used := make(map[string]struct{}, len(devices))
+	for _, device := range devices {
+		used[device.Label] = struct{}{}
+	}
+	return uniqueLabelInSet(used, base)
+}
+
+func uniqueLabelInSet(used map[string]struct{}, base string) string {
+	if _, exists := used[base]; !exists {
+		return base
+	}
+	for n := 2; n <= maxPairedDevices+1; n++ {
+		candidate := fmt.Sprintf("%s %d", base, n)
+		if _, exists := used[candidate]; !exists {
+			return candidate
+		}
+	}
+	return "Viewer"
 }
 
 func (r *DeviceRegistry) Authenticate(token string) (string, bool) {
@@ -430,6 +471,7 @@ func (r *DeviceRegistry) CompareAndSetScope(id, expectedScope string, expectedRe
 			return errors.New("device scope changed; refresh MICI state")
 		}
 		device.Scope = newScope
+		device.Persistent = newScope == "driver"
 		return nil
 	})
 }
@@ -525,6 +567,11 @@ func (p *PairingManager) Active() bool {
 }
 
 func (p *PairingManager) Pair(code string, peer netip.Addr, registry *DeviceRegistry) (DeviceInfo, string, error) {
+	return p.pairIdentified(code, peer, registry, "Viewer", browserType, false)
+}
+
+func (p *PairingManager) pairIdentified(code string, peer netip.Addr, registry *DeviceRegistry,
+	label, clientType string, defaultGen5WDriver bool) (DeviceInfo, string, error) {
 	if registry == nil || !peer.IsValid() || !peer.Is4() {
 		return DeviceInfo{}, "", ErrPairingRejected
 	}
@@ -544,7 +591,7 @@ func (p *PairingManager) Pair(code string, peer netip.Addr, registry *DeviceRegi
 	// Consumption and registry creation are serialized with cancellation.
 	// A failed write still consumes the PIN.
 	p.code = nil
-	device, credential, err := registry.Pair()
+	device, credential, err := registry.pairIdentified(label, clientType, defaultGen5WDriver)
 	if err != nil {
 		return DeviceInfo{}, "", fmt.Errorf("pairing registry unavailable: %w", err)
 	}

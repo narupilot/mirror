@@ -3,7 +3,11 @@
 from __future__ import annotations
 
 from openpilot.system.ui.widgets.scroller import NavScroller
+from openpilot.system.ui.widgets.label import UnifiedLabel
+from openpilot.system.ui.lib.application import FontWeight, TextAlignment, TextAlignmentVertical
+import raylib_nb as rl
 from openpilot.selfdrive.ui.mici.widgets.button import BigButton, BigToggle
+from openpilot.selfdrive.ui.mici.widgets.dialog import BigConfirmationDialog
 from openpilot.system.ui.lib.application import gui_app
 
 try:
@@ -26,6 +30,7 @@ class MirrorPage(NavScroller):
   def __init__(self):
     super().__init__()
     self._client = None
+    self._revoke_pairing_on_hide = False
     if MiciControlClient is None:
       raise RuntimeError("Mirror controls unavailable")
 
@@ -49,7 +54,7 @@ class MirrorPage(NavScroller):
     super().hide_event()
     client, self._client = self._client, None
     if client is not None:
-      client.close()
+      client.close(revoke_pairing=self._revoke_pairing_on_hide)
 
   def _render(self, rect):
     # The capture hook drops this complete rendered frame, including PINs.
@@ -99,59 +104,90 @@ class CommaMirrorLayout(MirrorPage):
 class PairPage(MirrorPage):
   def __init__(self):
     super().__init__()
+    self._revoke_pairing_on_hide = True
     self._initial = True
-    self._pin = BigButton("pair device", "Unavailable")
-    self._pin.set_click_callback(self._pair)
-    self._scroller.add_widget(self._pin)
-
-  def _pair(self):
-    state = self._state()
-    if self._client is None or self._client.busy or not state:
-      return
-    if state.get("pairing_active"):
-      self._client.revoke_pairing()
-    elif state.get("interface") and state.get("bind_address"):
-      self._client.issue_pairing()
+    self._pin_label = UnifiedLabel("----", font_size=112, font_weight=FontWeight.DISPLAY,
+                                   alignment=TextAlignment.CENTER,
+                                   alignment_vertical=TextAlignmentVertical.MIDDLE,
+                                   wrap_text=False)
+    self._timer_label = UnifiedLabel("--:--", font_size=36, font_weight=FontWeight.MEDIUM,
+                                     alignment=TextAlignment.CENTER,
+                                     alignment_vertical=TextAlignmentVertical.MIDDLE,
+                                     wrap_text=False)
 
   def _update_state(self):
     super()._update_state()
     state = self._state()
     active = state.get("pairing_active") is True
     code = self._client.pair_code if self._client is not None else None
-    if self._initial and state and self._client is not None and not self._client.busy:
-      self._initial = False
-      if not active and state.get("interface") and state.get("bind_address"):
-        self._client.issue_pairing()
-    if active and code and self._client is not None:
-      value = f"{code} / {self._client.pair_expires_seconds}s / cancel"
-    elif active:
-      value = "Active / cancel"
-    elif state.get("interface") and state.get("bind_address"):
-      value = "Generate one-time PIN"
+    if (self._initial and self._client is not None and not self._client.busy
+        and state.get("interface") and state.get("bind_address")):
+      # A previous page may still be closing. Issue replaces any old lease.
+      if self._client.issue_pairing():
+        self._initial = False
+    self._pin_label.set_text(code if active and code else "----")
+    remaining = self._client.pair_expires_seconds if active and self._client is not None else 0
+    self._timer_label.set_text(f"{remaining // 60:02d}:{remaining % 60:02d}" if remaining else "--:--")
+
+  def _render(self, rect):
+    protect_frame()
+    NavScroller._render(self, rect)
+    width, height = self._rect.width, self._rect.height
+    self._pin_label.render(rl.Rectangle(self._rect.x, self._rect.y + height * 0.25, width, height * 0.42))
+    self._timer_label.render(rl.Rectangle(self._rect.x, self._rect.y + height * 0.78, width, height * 0.12))
+
+
+class ForgetDeviceDialog(BigConfirmationDialog):
+  def __init__(self, client, device_id, devices_page):
+    self._client, self._device_id, self._devices_page = client, device_id, devices_page
+    self._pending = False
+    icon = gui_app.texture("icons_mici/settings/network/new/trash.png", 54, 64)
+    super().__init__("Slide to forget", icon, confirm_callback=self._forget, exit_on_confirm=False, red=True)
+
+  def _forget(self):
+    self._pending = self._client.revoke_device(self._device_id)
+    if not self._pending:
+      self._slider.reset()
+
+  def _update_state(self):
+    super()._update_state()
+    if not self._pending:
+      return
+    state = self._client.poll()
+    if self._client.busy:
+      return
+    self._pending = False
+    if state and state["ok"] and not any(device["id"] == self._device_id for device in state["devices"]):
+      self._devices_page.apply_devices(state)
+      gui_app.pop_widgets_to(self._devices_page, instant=True)
     else:
-      value = "LAN unavailable"
-    update_value(self._pin, value)
-    self._pin.set_enabled(bool(state and self._client is not None and not self._client.busy
-                               and (active or (state.get("interface") and state.get("bind_address")))))
+      self._slider.reset()
 
 
 class DevicesPage(MirrorPage):
   def __init__(self):
     super().__init__()
     self._shown = None
+    self._empty = BigButton("no devices", "")
+    self._empty.set_enabled(False)
     self._rows = [BigButton("", "") for _ in range(16)]
     for row in self._rows:
       row.set_visible(False)
-    self._scroller.add_widgets(self._rows)
+    self._scroller.add_widgets([*self._rows, self._empty])
 
   def _update_state(self):
     super()._update_state()
-    state = self._state()
+    self.apply_devices(self._state())
+
+  def apply_devices(self, state):
     devices = state.get("devices", [])
-    shown = (state.get("driver_enabled"), tuple((d["id"], d["label"], d["scope"]) for d in devices))
+    shown = (bool(state), state.get("driver_enabled"), tuple((d["id"], d["label"], d["scope"]) for d in devices))
     if self._shown == shown:
       return
     self._shown = shown
+    self._empty.set_visible(not devices)
+    if not devices:
+      self._empty.set_text("no devices" if state else "unavailable")
     for index, row in enumerate(self._rows):
       row.set_visible(index < len(devices))
       if index < len(devices):
@@ -159,13 +195,14 @@ class DevicesPage(MirrorPage):
         row.set_text(device["label"])
         row.set_value("Cabin cam on" if device["scope"] == "driver" and state.get("driver_enabled") is True
                       else "Viewing only")
-        row.set_click_callback(lambda device_id=device["id"]: self.open_page(DevicePage, device_id))
+        row.set_click_callback(lambda device_id=device["id"]: self.open_page(DevicePage, device_id, self))
 
 
 class DevicePage(MirrorPage):
-  def __init__(self, device_id):
+  def __init__(self, device_id, devices_page):
     super().__init__()
     self._id = device_id
+    self._devices_page = devices_page
     self._name = BigButton("name", "--")
     self._name.set_click_callback(self._rename)
     self._cabin = BigToggle("cabin cam", "Off", toggle_callback=self._cabin_toggle)
@@ -199,25 +236,14 @@ class DevicePage(MirrorPage):
     if scope == "driver":
       self._client.set_device_scope(device_id, scope, revision, "road")
     elif scope == "road":
-      from openpilot.selfdrive.ui.mici.widgets.dialog import BigConfirmationDialog
-      def grant():
-        if self._client is not None:
-          self._client.set_device_scope(device_id, scope, revision, "driver")
-      icon = gui_app.texture("icons_mici/setup/green_info.png", 64, 64)
-      gui_app.push_widget(BigConfirmationDialog(f"Share cabin video\nwith {device['label']}?", icon,
-                                                confirm_callback=grant))
+      self._client.set_device_scope(device_id, scope, revision, "driver")
 
   def _revoke(self):
     device = self._record()
     if device is None:
       return
-    from openpilot.selfdrive.ui.mici.widgets.dialog import BigConfirmationDialog
-    device_id = self._id
-    def forget():
-      if self._client is not None:
-        self._client.revoke_device(device_id)
-    icon = gui_app.texture("icons_mici/setup/green_info.png", 64, 64)
-    gui_app.push_widget(BigConfirmationDialog(f"Forget {device['label']}?", icon, confirm_callback=forget))
+    if self._client is not None:
+      gui_app.push_widget(ForgetDeviceDialog(self._client, self._id, self._devices_page))
 
   def _update_state(self):
     super()._update_state()

@@ -191,6 +191,8 @@ public final class LanPairingClient {
         connection.setRequestProperty("Content-Type", "application/json");
         connection.setRequestProperty("Origin", origin(endpoint));
         connection.setRequestProperty("Cache-Control", "no-store");
+        // Initial device preferences only. Never sent during reconnect or offers.
+        connection.setRequestProperty("X-Naru-Mirror-Receiver", "Gen5W");
         try {
             try (OutputStream out = connection.getOutputStream()) { out.write(body); }
             int status = connection.getResponseCode();
