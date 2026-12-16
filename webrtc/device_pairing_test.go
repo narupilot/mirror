@@ -146,7 +146,7 @@ func TestPairingIndependentCredentialsAndLeadingZeroPIN(t *testing.T) {
 	}
 }
 
-func TestDriverScopeDoesNotSurviveSenderRestart(t *testing.T) {
+func TestOwnerGrantedDriverScopeSurvivesSenderRestart(t *testing.T) {
 	registry := newTestDeviceRegistry(t)
 	device, token, err := registry.Pair()
 	if err != nil {
@@ -162,11 +162,31 @@ func TestDriverScopeDoesNotSurviveSenderRestart(t *testing.T) {
 	if id, ok := reloaded.Authenticate(token); !ok || id != device.ID {
 		t.Fatal("restart lost identity")
 	}
-	if reloaded.AllowsFeeds(device.ID, []string{"driver"}) || !reloaded.AllowsFeeds(device.ID, []string{"ui", "wide"}) {
-		t.Fatal("restart revived driver consent or lost road permission")
+	if !reloaded.AllowsFeeds(device.ID, []string{"driver"}) || !reloaded.AllowsFeeds(device.ID, []string{"ui", "wide"}) {
+		t.Fatal("restart lost an explicitly persisted owner grant")
 	}
-	if got := reloaded.List(); len(got) != 1 || got[0].Scope != "road" || got[0].PolicyRevision != 2 {
-		t.Fatalf("restart did not expose effective scope: %+v", got)
+	if got := reloaded.List(); len(got) != 1 || got[0].Scope != "driver" || got[0].PolicyRevision != 1 {
+		t.Fatalf("restart did not expose persisted scope: %+v", got)
+	}
+}
+
+func TestLegacyOneShotDriverScopeStillExpiresOnRestart(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "devices.json")
+	legacy := []byte("{\"schema\":1,\"devices\":[{\"id\":\"AAAAAAAAAAAAAAAAAAAAAA\",\"sha256\":\"" + strings.Repeat("0", 64) + "\",\"created_at\":1,\"scope\":\"driver\",\"policy_revision\":1}]}\n")
+	if err := os.WriteFile(path, legacy, 0600); err != nil {
+		t.Fatal(err)
+	}
+	registry, err := OpenDeviceRegistry(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := registry.List()
+	if len(got) != 1 || got[0].Scope != "road" || got[0].PolicyRevision != 2 || registry.AllowsFeeds(got[0].ID, []string{"driver"}) {
+		t.Fatalf("legacy one-shot driver grant was revived: %+v", got)
 	}
 }
 
@@ -362,7 +382,7 @@ func TestDevicePolicyDefaultsToRoadAndOwnerCanTightenWithoutAffectingOtherViewer
 	if err != nil {
 		t.Fatal(err)
 	}
-	if first.Scope != "road" || !strings.HasPrefix(first.Label, "Viewer ") {
+	if first.Scope != "road" || first.Label != "Viewer" || second.Label != "Viewer 2" {
 		t.Fatalf("unsafe or surprising new-device defaults: %+v", first)
 	}
 	if !registry.AllowsFeeds(first.ID, []string{"ui", "wide", "narrow"}) {
@@ -434,7 +454,7 @@ func TestLegacyRegistryWithoutPolicyRetainsEffectivePermissionsWithoutRewrite(t 
 		t.Fatal(err)
 	}
 	listed := registry.List()
-	if len(listed) != 1 || listed[0].Scope != "road" || listed[0].Label != "Viewer AAAAAA" {
+	if len(listed) != 1 || listed[0].Scope != "road" || listed[0].Label != "Viewer" {
 		t.Fatalf("legacy registration behavior changed: %+v", listed)
 	}
 	if !registry.AllowsFeeds(listed[0].ID, []string{"ui", "wide", "narrow"}) {

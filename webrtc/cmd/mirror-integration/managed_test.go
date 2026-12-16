@@ -130,8 +130,14 @@ func TestManagedControlAndLocalEndpoints(t *testing.T) {
 	if _, ok := server.CurrentDriverGrant(); ok || *admission.Status().DriverEnabled {
 		t.Fatal("media disable left driver consent active")
 	}
-	if devices := registry.List(); len(devices) != 1 || devices[0].Scope != "road" {
-		t.Fatalf("media disable retained driver permission: %+v", devices)
+	if devices := registry.List(); len(devices) != 1 || devices[0].Scope != "driver" {
+		t.Fatalf("media disable discarded the persistent owner grant: %+v", devices)
+	}
+	if err := admission.SetEnabled(true); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := server.CurrentDriverGrant(); !ok || !*admission.Status().DriverEnabled {
+		t.Fatal("re-enabling media did not restore the persisted grant")
 	}
 }
 

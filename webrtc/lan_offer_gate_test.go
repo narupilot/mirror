@@ -377,6 +377,122 @@ func TestLANPairingThenPerDeviceOfferAndRevocation(t *testing.T) {
 	}
 }
 
+func TestPairReceiverHintsAreNonBrowserIdentityAndOnlyGen5WGetsManagedDefault(t *testing.T) {
+	for _, tc := range []struct {
+		name, ua, receiver  string
+		wantType, wantLabel string
+		wantGen5W, valid    bool
+	}{
+		{"chrome", "Mozilla/5.0 Chrome/120.0", "", browserType, "Chrome", false, true},
+		{"safari", "Mozilla/5.0 Version/17.0 Safari/605.1", "", browserType, "Safari", false, true},
+		{"gen5w", "Dalvik/2.1.0", "Gen5W", gen5WType, "Gen5W", true, true},
+		{"spoofed browser", "Mozilla/5.0 Chrome/120", "Gen5W", "", "", false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := httptest.NewRequest(http.MethodPost, "https://192.168.200.3:8769/v1/pair", nil)
+			r.Header.Set("User-Agent", tc.ua)
+			if tc.receiver != "" {
+				r.Header.Set("X-Naru-Mirror-Receiver", tc.receiver)
+			}
+			gotType, gotLabel, gotGen5W, valid := pairReceiverIdentity(r)
+			if valid != tc.valid || gotType != tc.wantType || gotLabel != tc.wantLabel || gotGen5W != tc.wantGen5W {
+				t.Fatalf("identity = %q %q %t %t", gotType, gotLabel, gotGen5W, valid)
+			}
+		})
+	}
+	r := httptest.NewRequest(http.MethodPost, "https://192.168.200.3:8769/v1/pair", nil)
+	r.Header.Add("X-Naru-Mirror-Receiver", "Gen5W")
+	r.Header.Add("X-Naru-Mirror-Receiver", "Gen5W")
+	if _, _, _, ok := pairReceiverIdentity(r); ok {
+		t.Fatal("duplicate receiver hints accepted")
+	}
+	r = httptest.NewRequest(http.MethodPost, "https://192.168.200.3:8769/v1/pair", nil)
+	r.Header.Set("X-Naru-Mirror-Receiver", "Gen5W")
+	r.Header.Set("Sec-Fetch-Site", "same-origin")
+	if _, _, _, ok := pairReceiverIdentity(r); ok {
+		t.Fatal("browser fetch context accepted Gen5W preference")
+	}
+}
+
+func TestManagedGen5WPairingGetsDefaultDriverGrantAndUniqueNames(t *testing.T) {
+	registry := newTestDeviceRegistry(t)
+	pairing := NewPairingManager()
+	bind := netip.MustParseAddrPort("192.168.200.3:8769")
+	gate, err := NewLANOfferGate(bind, netip.MustParsePrefix("192.168.200.0/24"), registry, pairing,
+		http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}), func() {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	activated := 0
+	gate.SetInitialGen5WPolicy(func(device DeviceInfo) bool {
+		activated++
+		return device.Scope == "driver"
+	})
+	pair := func(userAgent, receiver string) *httptest.ResponseRecorder {
+		t.Helper()
+		code, _, err := pairing.Issue()
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := httptest.NewRequest(http.MethodPost, "https://"+bind.String()+"/v1/pair", strings.NewReader(`{"pin":"`+code+`"}`))
+		r.RemoteAddr = "192.168.200.5:43000"
+		r.Host = bind.String()
+		r.Header.Set("Origin", "https://"+bind.String())
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("User-Agent", userAgent)
+		if receiver != "" {
+			r.Header.Set("X-Naru-Mirror-Receiver", receiver)
+		}
+		r.TLS = &tls.ConnectionState{Version: tls.VersionTLS12, HandshakeComplete: true}
+		w := httptest.NewRecorder()
+		gate.ServeHTTP(w, r)
+		return w
+	}
+	first := pair("Dalvik/2.1.0", "Gen5W")
+	if first.Code != http.StatusOK || activated != 1 {
+		t.Fatalf("Gen5W pairing failed: status=%d activated=%d body=%s", first.Code, activated, first.Body.String())
+	}
+	devices := registry.List()
+	if len(devices) != 1 || devices[0].Label != "Gen5W" || devices[0].Scope != "driver" ||
+		!registry.AllowsFeeds(devices[0].ID, []string{"ui", "driver"}) {
+		t.Fatalf("managed Gen5W default not applied: %+v", devices)
+	}
+	second := pair("Dalvik/2.1.0", "Gen5W")
+	if second.Code != http.StatusOK || activated != 2 {
+		t.Fatalf("second Gen5W pairing failed: status=%d activated=%d", second.Code, activated)
+	}
+	chrome := pair("Mozilla/5.0 Chrome/120.0", "")
+	if chrome.Code != http.StatusOK {
+		t.Fatalf("browser pairing failed: %d %s", chrome.Code, chrome.Body.String())
+	}
+	devices = registry.List()
+	var names = map[string]string{}
+	for _, device := range devices {
+		names[device.Label] = device.Scope
+	}
+	if names["Gen5W"] != "driver" || names["Gen5W 2"] != "driver" || names["Chrome"] != "road" {
+		t.Fatalf("pair labels or defaults are wrong: %+v", devices)
+	}
+	chromeID := ""
+	for _, device := range devices {
+		if device.Label == "Chrome" {
+			chromeID = device.ID
+		}
+	}
+	if err := registry.SetLabel(chromeID, "Owner tablet"); err != nil {
+		t.Fatal(err)
+	}
+	reloaded, err := OpenDeviceRegistry(registry.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, device := range reloaded.List() {
+		if device.ID == chromeID && device.Label != "Owner tablet" {
+			t.Fatal("custom owner label was replaced")
+		}
+	}
+}
+
 func validBearer(value string) bool {
 	raw, err := base64.RawURLEncoding.Strict().DecodeString(value)
 	return err == nil && len(raw) == 32 && base64.RawURLEncoding.EncodeToString(raw) == value

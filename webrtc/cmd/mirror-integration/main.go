@@ -685,10 +685,13 @@ func main() {
 		if prefix == "" {
 			prefix = "d"
 		}
-		path := filepath.Join(root, prefix, "RecordFront")
-		server.BindDriverPolicy(func() bool { return recordFront(path) })
+		driverPolicyPath := filepath.Join(root, prefix, "RecordFront")
+		server.BindDriverPolicy(func() bool { return recordFront(driverPolicyPath) })
 		admission.driver = server
 		publisher.driver = server
+		lan.SetInitialGen5WPolicy(func(_ webrtcmirror.DeviceInfo) bool {
+			return admission.RestorePersistedDriverGrant() == nil
+		})
 	}
 	var mici *miciControlServer
 	if *miciSocketPath != "" {
@@ -748,7 +751,14 @@ func main() {
 	}()
 	if lan != nil {
 		go func() {
-			if serveErr := lan.ListenAndServeReady(ctx, func() { state.setLANBinding(lanInterface, lanBindAddress) }); serveErr != nil {
+			if serveErr := lan.ListenAndServeReady(ctx, func() {
+				state.setLANBinding(lanInterface, lanBindAddress)
+				if *managed {
+					if restoreErr := admission.RestorePersistedDriverGrant(); restoreErr != nil {
+						state.recordError(restoreErr)
+					}
+				}
+			}); serveErr != nil {
 				log.Printf("LAN signaling stopped: %v", serveErr)
 			}
 			state.setLANBinding("", "")

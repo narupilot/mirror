@@ -20,17 +20,18 @@ import (
 // The listener must bind separately to the configured address and close its
 // associated peers (including negotiations) on revocation.
 type LANOfferGate struct {
-	scope      netip.Prefix
-	authority  string
-	devices    *DeviceRegistry
-	pairing    *PairingManager
-	handler    http.Handler
-	viewer     bool
-	closePeers func()
-	mu         sync.Mutex
-	serveMu    sync.RWMutex
-	revoked    bool
-	closeOnce  sync.Once
+	scope                      netip.Prefix
+	authority                  string
+	devices                    *DeviceRegistry
+	pairing                    *PairingManager
+	handler                    http.Handler
+	viewer                     bool
+	closePeers                 func()
+	activateInitialGen5WDriver func(DeviceInfo) bool
+	mu                         sync.Mutex
+	serveMu                    sync.RWMutex
+	revoked                    bool
+	closeOnce                  sync.Once
 }
 
 type lanDeviceContextKey struct{}
@@ -66,6 +67,14 @@ func NewLANOfferGate(bind netip.AddrPort, scope netip.Prefix, devices *DeviceReg
 	}
 	return &LANOfferGate{scope: scope, authority: authority, devices: devices, pairing: pairing,
 		handler: handler, closePeers: closePeers}, nil
+}
+
+// SetInitialGen5WPolicy is installed only by the managed product entry point.
+// A receiver hint is never sufficient by itself to open the cabin feed.
+func (g *LANOfferGate) SetInitialGen5WPolicy(activate func(DeviceInfo) bool) {
+	g.mu.Lock()
+	g.activateInitialGen5WDriver = activate
+	g.mu.Unlock()
 }
 
 // Revoke prevents new offers and makes the owner close all current LAN peers.
@@ -146,12 +155,22 @@ func (g *LANOfferGate) handlePair(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid pair request", http.StatusBadRequest)
 		return
 	}
+	clientType, label, explicitGen5W, validIdentity := pairReceiverIdentity(r)
+	if !validIdentity {
+		http.Error(w, "invalid receiver identity", http.StatusBadRequest)
+		return
+	}
 	peer, err := netip.ParseAddrPort(r.RemoteAddr)
 	if err != nil {
 		http.Error(w, "pairing rejected", http.StatusForbidden)
 		return
 	}
-	device, credential, err := g.pairing.Pair(request.PIN, peer.Addr(), g.devices)
+	g.mu.Lock()
+	activateGen5W := g.activateInitialGen5WDriver
+	g.mu.Unlock()
+	defaultGen5WDriver := explicitGen5W && activateGen5W != nil
+	device, credential, err := g.pairing.pairIdentified(request.PIN, peer.Addr(), g.devices,
+		label, clientType, defaultGen5WDriver)
 	if err != nil {
 		switch {
 		case errors.Is(err, ErrPairingUnavailable):
@@ -163,10 +182,58 @@ func (g *LANOfferGate) handlePair(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	if defaultGen5WDriver && !activateGen5W(device) {
+		// Roll back this preference only if the owner has not changed it.
+		_ = g.devices.CompareAndSetScope(device.ID, "driver", device.PolicyRevision, "road")
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusOK)
 	_ = json.NewEncoder(w).Encode(pairResponse{Schema: 1, DeviceID: device.ID, Credential: credential})
+}
+
+func pairReceiverIdentity(r *http.Request) (clientType, label string, gen5w, valid bool) {
+	values := r.Header.Values("X-Naru-Mirror-Receiver")
+	if len(values) > 1 {
+		return "", "", false, false
+	}
+	if len(values) == 1 {
+		if values[0] != "Gen5W" || browserRequest(r) {
+			return "", "", false, false
+		}
+		return gen5WType, "Gen5W", true, true
+	}
+	return browserType, browserLabel(r.UserAgent()), false, true
+}
+
+func browserRequest(r *http.Request) bool {
+	if strings.Contains(strings.ToLower(r.UserAgent()), "mozilla") {
+		return true
+	}
+	for key := range r.Header {
+		if strings.HasPrefix(strings.ToLower(key), "sec-fetch-") {
+			return true
+		}
+	}
+	return false
+}
+
+func browserLabel(userAgent string) string {
+	ua := strings.ToLower(userAgent)
+	switch {
+	case strings.Contains(ua, "edg/"):
+		return "Edge"
+	case strings.Contains(ua, "opr/"):
+		return "Opera"
+	case strings.Contains(ua, "crios/") || strings.Contains(ua, "chrome/") || strings.Contains(ua, "chromium/"):
+		return "Chrome"
+	case strings.Contains(ua, "fxios/") || strings.Contains(ua, "firefox/"):
+		return "Firefox"
+	case strings.Contains(ua, "safari/"):
+		return "Safari"
+	default:
+		return "Viewer"
+	}
 }
 
 func (g *LANOfferGate) isRevoked() bool {

@@ -205,8 +205,20 @@ def _exchange(action: str, enabled: bool | None = None, device_id: str | None = 
         connection.close()
 
 
+def _issue_pairing_after_cleanup(prior: Future | None, path: str) -> dict:
+    # A fresh issue replaces the previous PIN even if the old revoke failed.
+    if prior is not None:
+        from concurrent.futures import wait
+        if wait([prior], timeout=0.5).not_done:
+            raise ControlError("prior pairing cleanup still running")
+    return _exchange("issue_pairing", path=path)
+
+
 class MiciControlClient:
     """At most one bounded IPC operation; UI callers never wait for the socket."""
+
+    _pair_cleanup_future: Future | None = None
+    _pair_cleanup_lock = threading.Lock()
 
     def __init__(self, path: str = SOCKET_PATH, *, clock=time.monotonic):
         self._path = path
@@ -331,7 +343,11 @@ class MiciControlClient:
             request.update(label=label)
         elif action == "set_device_scope":
             request.update(scope=scope, expected_scope=expected_scope, expected_revision=expected_revision)
-        self._future = self._executor.submit(_exchange, action, **request)
+        if action == "issue_pairing":
+            with self._pair_cleanup_lock:
+                self._future = self._executor.submit(_issue_pairing_after_cleanup, self._pair_cleanup_future, self._path)
+        else:
+            self._future = self._executor.submit(_exchange, action, **request)
         self._future_kind = action
         self._next_poll = self._clock() + POLL_INTERVAL_SECONDS
         return True
@@ -358,15 +374,26 @@ class MiciControlClient:
             self._pair_code = None
         self._error = None if state["ok"] else "Sender rejected request"
 
-    def close(self) -> None:
+    def close(self, *, revoke_pairing: bool = False) -> None:
         with self._lock:
             if self._closed:
                 return
             self._closed = True
+            revoke = bool(revoke_pairing and (
+                self._future_kind == "issue_pairing"
+                or (self._state and self._state.get("pairing_active"))
+                or self._pair_code is not None
+            ))
             future, self._future = self._future, None
             self._future_kind = None
             self._state = None
             self._pair_code = None
+            if revoke:
+                # Queue behind any in-flight PIN issuance so hiding the page also
+                # invalidates a PIN whose response has not reached the UI yet.
+                with self._pair_cleanup_lock:
+                    cleanup = self._executor.submit(_exchange, "revoke_pairing", path=self._path)
+                    type(self)._pair_cleanup_future = cleanup
         if future is not None:
             future.cancel()
-        self._executor.shutdown(wait=False, cancel_futures=True)
+        self._executor.shutdown(wait=False, cancel_futures=not revoke)
