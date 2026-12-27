@@ -80,6 +80,17 @@ class UiMailboxTests(unittest.TestCase):
         self.assertTrue(self.mailbox.offer_screen(screen))
         self.assertEqual(self.mailbox.take_latest().payload, top_down)
         self.assertEqual(screen.copy_count, 1)
+        # A contiguous framebuffer can be traversed by rows without
+        # materializing an intermediate, vertically flipped array.
+        class PackedScreen(bytearray):
+            shape = (2, 2, 4)
+            dtype = "uint8"
+
+        packed = PackedScreen(bottom_up)
+        self.assertTrue(self.mailbox.offer_screen(packed))
+        packed[:] = bytes(len(packed))
+        self.assertEqual(self.mailbox.take_latest().payload, top_down)
+        self.assertFalse(self.mailbox.offer_screen(PackedScreen(bottom_up[:-1])))
         self.assertTrue(self.mailbox.offer_rgba(bottom_up, width=2, height=2))
         self.assertEqual(self.mailbox.take_latest().payload, bottom_up)
 
@@ -179,6 +190,34 @@ class CaptureCadenceTests(unittest.TestCase):
 
 
 class ConnectionStateTests(unittest.TestCase):
+    def test_adapter_cannot_restart_a_worker_still_closing(self):
+        connecting = threading.Event()
+        release = threading.Event()
+
+        def factory():
+            connecting.set()
+            release.wait(2)
+            raise OSError("fixture stopped")
+
+        adapter = UiFrameSourceAdapter("unused", sink_factory=factory)
+        adapter.start()
+        first = adapter._thread
+        try:
+            self.assertTrue(connecting.wait(1))
+            adapter.close(timeout=0)
+            adapter.start()
+            self.assertIs(adapter._thread, first)
+            self.assertTrue(adapter._stop.is_set())
+        finally:
+            release.set()
+            adapter.close()
+            first.join(1)
+        self.assertFalse(first.is_alive())
+        self.assertFalse(adapter.active)
+        adapter.start()
+        self.assertIsNot(adapter._thread, first)
+        adapter.close()
+
     def test_worker_clears_active_on_peer_close_and_sets_again_after_reconnect(self):
         mailbox = _FrameMailbox(max_age_ns=1_000_000_000,
                                 clock_ns=time.monotonic_ns,
@@ -290,7 +329,7 @@ class UnixIpcTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             os.chmod(directory, 0o700)
             path = str(Path(directory) / "ui.sock")
-            receiver = UnixFrameReceiver(path)
+            receiver = UnixFrameReceiver(path, socket_timeout=2.0)
             receiver.start()
             info = os.stat(path)
             self.assertTrue(stat.S_ISSOCK(info.st_mode))
@@ -312,10 +351,24 @@ class UnixIpcTests(unittest.TestCase):
                 time.sleep(0.005)
                 received = receiver.get_latest()
             self.assertEqual(received, frame)
-            sink.close()
-            receiver.close()
+            # A stalled peer that only sent half a header must not hold the
+            # dispatcher's shared lease lock until the socket timeout.
+            try:
+                sink._socket.sendall(b"CM")
+                worker = receiver._thread
+                before = time.monotonic()
+                receiver.close()
+                self.assertFalse(worker.is_alive())
+                self.assertLess(time.monotonic() - before, 1.0)
+            finally:
+                sink.close()
             self.assertFalse(os.path.lexists(path))
             self.assertIsNone(receiver.get_latest())
+            receiver.start()
+            try:
+                self.assertIsNone(receiver.get_latest())
+            finally:
+                receiver.close()
 
     def test_receiver_refuses_public_directory_and_preserves_replaced_path_on_close(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -344,6 +397,7 @@ class UnixIpcTests(unittest.TestCase):
     def test_af_unix_stream_round_trip_preserves_typed_frame_metadata(self):
         writer, reader = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
         sink = UnixFrameSink("", sock=writer)
+        self.assertTrue(sink.connection_alive())
         source = _FrameMailbox(max_age_ns=1_000_000_000,
                                clock_ns=time.monotonic_ns)
         source.offer_rgba(b"rgba" * 2, width=2, height=1)
@@ -351,8 +405,32 @@ class UnixIpcTests(unittest.TestCase):
         sink.send_frame(frame)
         received = receive_ui_frame(reader)
         self.assertEqual(received, frame)
-        sink.close()
         reader.close()
+        self.assertFalse(sink.connection_alive())
+        sink.close()
+
+    def test_fragmented_socket_reassembles_only_one_owned_frame_at_a_time(self):
+        frame = CapturedFrame("ui", 8, 1, ClockDomain.MONOTONIC_NS, 8, 4, bytes(range(128)))
+        raw = encode_ipc_message(frame)
+
+        class Stream:
+            remaining = raw + raw + raw[:-1]
+
+            def recv(self, size):
+                n = min(7, size)
+                part, self.remaining = self.remaining[:n], self.remaining[n:]
+                return part
+
+            def recv_into(self, target):
+                part = self.recv(len(target))
+                target[:len(part)] = part
+                return len(part)
+
+        stream = Stream()
+        self.assertEqual(receive_ui_frame(stream), frame)
+        self.assertEqual(receive_ui_frame(stream), frame)
+        with self.assertRaises(EOFError):
+            receive_ui_frame(stream)
 
     def test_receiver_rejects_wrong_feed_and_truncated_record(self):
         writer, reader = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)

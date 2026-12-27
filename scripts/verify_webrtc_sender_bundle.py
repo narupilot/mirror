@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path, PurePosixPath
 import re
+import runpy
 import stat
 import sys
 
@@ -180,16 +181,19 @@ def verify(root: Path, expected_manifest_sha256: str) -> dict:
     checksum_names = set(expected_files) | {"bundle-manifest.json", "BUNDLE-MANIFEST-SHA256"}
     _checksums(root, checksum_names)
 
-    sys.path.insert(0, str(root))
     try:
-        from scripts import stage_webrtc_sender as stager
+        # Use this bundle's verified stager, not a cached module from a
+        # previous checkout. Loading the file directly leaves both the
+        # exact inventory (no __pycache__) and import search path intact.
+        stager = runpy.run_path(str(root / "scripts/stage_webrtc_sender.py"))
         stage_root = root / "payload" / PRODUCT
-        stage_status = stager.status(stage_root)
-    except (ImportError, OSError, ValueError) as exc:
+        stage_status = stager["status"](stage_root)
+        stage_manifest = stage_root / stager["MANIFEST"]
+    except (ImportError, OSError, ValueError, SyntaxError, KeyError, TypeError) as exc:
         raise BundleError("bundled stage failed its own manifest validation") from exc
     if (stage_status.get("activation_default") is not False
             or not stage_status.get("private_directory_empty")
-            or _sha256(stage_root / stager.MANIFEST) != manifest["stage_manifest_sha256"]):
+            or _sha256(stage_manifest) != manifest["stage_manifest_sha256"]):
         raise BundleError("sender payload is not the exact inactive staged tree")
     return {"verified": True, "classification": manifest["classification"],
             "source_sha": manifest["source_sha"],

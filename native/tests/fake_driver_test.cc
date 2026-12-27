@@ -345,6 +345,24 @@ int main() {
   Device road_device; road_device.fd=-1; road_device.ion.fd=99;
   road_device.check_driver(); road_device.configure(road_args);
   assert(controls[V4L2_CID_MPEG_VIDEO_H264_LEVEL]==V4L2_MPEG_VIDEO_H264_LEVEL_3_2);
+  // A padded camera input must not leak either source padding or bytes
+  // left by the previous picture in the reusable destination.
+  road_args.stride=1408; road_args.uv_offset=1408*768;
+  InputFrame road_frame;
+  road_frame.pixels.assign(road_args.uv_offset+road_args.stride*380,0xac);
+  auto *dst=road_device.inputs[0].map;
+  memset(dst,0xee,road_device.in_bytes);
+  std::vector<uint8_t> expected(road_device.in_bytes);
+  std::fill_n(expected.data(),road_device.in_uv,16);
+  std::fill_n(expected.data()+road_device.in_uv,road_device.in_stride*380,128);
+  for (uint32_t y=0;y<760+380;++y) {
+    const size_t src_offset=y<760 ? y*1408 : road_args.uv_offset+(y-760)*1408;
+    const size_t out_offset=y<760 ? y*road_device.in_stride : road_device.in_uv+(y-760)*road_device.in_stride;
+    std::fill_n(road_frame.pixels.data()+src_offset,1344,uint8_t(y));
+    std::fill_n(expected.data()+out_offset,1344,uint8_t(y));
+  }
+  pack_input(road_device,road_args,road_frame,dst);
+  assert(std::equal(expected.begin(),expected.end(),dst));
   road_device.inputs.clear(); road_device.outputs.clear();
   assert(ion_allocations.empty() && ion_shared_fds.empty());
   road_device.ion.fd=-1;
@@ -419,6 +437,11 @@ int main() {
   InputFrame white; white.pixels.assign(16,255);
   rgba_to_nv12(white,2,2,2,4,8,yuv);
   assert(yuv[0]==235 && yuv[4]==128 && yuv[5]==128);
+  InputFrame colors;
+  colors.pixels={255,0,0,0, 0,255,0,255, 0,0,255,17, 255,0,255,86};
+  rgba_to_nv12(colors,2,2,2,4,8,yuv);
+  const uint8_t expected_colors[]={82,144,41,107,146,151};
+  assert(std::equal(std::begin(yuv),std::end(yuv),expected_colors));
   const uint8_t au[] = {0,0,0,1,0x67,0x42,0xe0,0x1f,0x80,0,0,1,0x68,0x80,0,0,1,0x65,0x80};
   bool idr=false,p=false; std::vector<uint8_t> config;
   assert(parse_annexb(au,sizeof(au),idr,p,config,0x1f));
@@ -640,16 +663,19 @@ int main() {
   std::vector<uint8_t> control={'C','M','R','C',1,1,0,0};
   put64(control,44); put32(control,1750000);
   std::vector<uint8_t> input2=input; input2[31]=8; // second frame sequence 8
+  std::fill_n(input2.end()-6,6,0xbb);
   std::vector<uint8_t> combined=input; combined.insert(combined.end(),control.begin(),control.end());
   combined.insert(combined.end(),input2.begin(),input2.end());
   assert(pipe(fds)==0); write_all(fds[1],combined.data(),combined.size()); close(fds[1]);
   assert(dup2(fds[0],STDIN_FILENO)>=0); close(fds[0]);
-  bool eof=false; InputCommand first=read_command(input_args,eof);
-  assert(!eof && first.kind==InputCommand::Kind::kFrame && first.frame.sequence==7);
-  InputCommand middle=read_command(input_args,eof);
-  assert(!eof && middle.kind==InputCommand::Kind::kSetBitrate && middle.control.request_id==44 && middle.control.bitrate==1750000);
-  InputCommand last=read_command(input_args,eof);
-  assert(!eof && last.kind==InputCommand::Kind::kFrame && last.frame.sequence==8);
+  InputCommand command;
+  assert(read_command(input_args,command) && command.kind==InputCommand::Kind::kFrame && command.frame.sequence==7);
+  auto *storage=command.frame.pixels.data();
+  assert(read_command(input_args,command) && command.kind==InputCommand::Kind::kSetBitrate);
+  assert(command.control.request_id==44 && command.control.bitrate==1750000);
+  assert(read_command(input_args,command) && command.kind==InputCommand::Kind::kFrame && command.frame.sequence==8);
+  assert(storage==command.frame.pixels.data() && command.frame.pixels==std::vector<uint8_t>(6,0xbb));
+  assert(!read_command(input_args,command));
   assert(dup2(saved_stdin,STDIN_FILENO)>=0); close(saved_stdin);
 
   // Verify the byte-for-byte CMRO event contract with a config record followed

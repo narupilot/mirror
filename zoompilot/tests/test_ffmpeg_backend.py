@@ -190,6 +190,37 @@ class FFmpegBackendTests(unittest.TestCase):
         self.assertTrue(session._reaped.wait(2.0), "asynchronous close must reap the FFmpeg process")
         self.assertIsNotNone(session._process.poll(), "close must reap the FFmpeg process")
 
+    @unittest.skipUnless(shutil.which("ffmpeg"), "FFmpeg must be installed")
+    def test_slow_first_poll_preserves_idr_and_only_encodes_latest_waiting_input(self):
+        session = PersistentH264Session(width=64, height=64, fps=20,
+                                       encoder=SYNTHETIC_ENCODER, synthetic_test=True)
+        def submit(sequence):
+            session.submit(bytes(64 * 64 * 4), sequence=sequence,
+                           captured_at_ns=time.monotonic_ns(), epoch="startup")
+
+        try:
+            session.start()
+            submit(1)
+            deadline = time.monotonic() + 1
+            while not session.frames_encoded and time.monotonic() < deadline:
+                time.sleep(0.005)
+            self.assertEqual(session.frames_encoded, 1)
+            # The downstream poller is busy starting the other two lanes.
+            for seq in range(2, 5):
+                submit(seq)
+                time.sleep(0.05)
+            self.assertEqual(session.output_overflows, 0)
+            first = session.read_latest()
+            self.assertEqual((first.kind, first.sequence), ("idr", 1))
+            deadline = time.monotonic() + 1
+            while (following := session.read_latest()) is None and time.monotonic() < deadline:
+                time.sleep(0.005)
+            self.assertIsNotNone(following)
+            self.assertEqual((following.kind, following.sequence), ("p", 4))
+        finally:
+            session.close()
+            self.assertTrue(session._reaped.wait(2))
+
     def test_bounded_output_overflow_recovers_only_at_a_new_idr(self) -> None:
         session = PersistentH264Session(width=64, height=64, fps=20,
                                         encoder=SYNTHETIC_ENCODER, synthetic_test=True)

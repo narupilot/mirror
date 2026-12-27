@@ -7,7 +7,7 @@ import unittest
 from comma.media_contract import (
     CANONICAL_FEEDS, PRIMARY, SECONDARY, AccessUnitKind, CapturedFrame,
     ClockDomain, DriverConsent, EncodedAccessUnit, MediaSession, QueueResult,
-    SubscriberQueue, decode_ipc_message, encode_ipc_message, secondary_feeds,
+    SubscriberQueue, decode_ipc_message, encode_ipc_header, encode_ipc_message, secondary_feeds,
 )
 
 
@@ -145,6 +145,13 @@ class RegistryAndQueueTests(unittest.TestCase):
         self.assertEqual(decode_ipc_message(encode_ipc_message(marker)), marker)
         self.assertEqual(decode_ipc_message(encode_ipc_message(boot_time)), boot_time)
         record = encode_ipc_message(original)
+        header = encode_ipc_header(original)
+        self.assertEqual(header + original.payload, record)
+        self.assertIs(decode_ipc_message(header, payload=original.payload).payload, original.payload)
+        for prefix, body in ((record, original.payload), (header, original.payload[:-1]),
+                             (header, bytearray(original.payload))):
+            with self.assertRaises(ValueError):
+                decode_ipc_message(prefix, payload=body)
         bad_kind = bytearray(record)
         bad_kind[7] = 255
         bad_version = bytearray(record)

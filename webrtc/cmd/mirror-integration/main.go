@@ -50,7 +50,9 @@ var miciFeedNames = [...]string{"ui", "wide", "narrow", "driver"}
 
 type ingressLaneStats struct {
 	lastFrameAt time.Time
+	epoch       string
 	frameTimes  []time.Time
+	first       int
 }
 
 func ingressLane(feed string, profile webrtcmirror.Profile) (int, int, bool) {
@@ -145,17 +147,19 @@ func (s *readinessState) recordEnvelopeAt(envelope webrtcmirror.SourceEnvelope, 
 	s.lastFrameAt = now
 	lane := &s.ingress[feedIndex][profileIndex]
 	lane.lastFrameAt = now
-	lane.frameTimes = append(lane.frameTimes, now)
-	cutoff := now.Add(-miciIngressWindow)
-	first := 0
-	for first < len(lane.frameTimes) && lane.frameTimes[first].Before(cutoff) {
-		first++
+	if lane.frameTimes == nil {
+		lane.frameTimes = make([]time.Time, 0, miciIngressSamples)
 	}
-	if first > 0 {
-		lane.frameTimes = append([]time.Time(nil), lane.frameTimes[first:]...)
+	if lane.epoch != envelope.Epoch {
+		lane.epoch, lane.first = envelope.Epoch, 0
+		lane.frameTimes = lane.frameTimes[:0]
 	}
-	if len(lane.frameTimes) > miciIngressSamples {
-		lane.frameTimes = append([]time.Time(nil), lane.frameTimes[len(lane.frameTimes)-miciIngressSamples:]...)
+	// Keep ingress O(1). Only a status request needs the time window.
+	if len(lane.frameTimes) < miciIngressSamples {
+		lane.frameTimes = append(lane.frameTimes, now)
+	} else {
+		lane.frameTimes[lane.first] = now
+		lane.first = (lane.first + 1) % miciIngressSamples
 	}
 }
 
@@ -198,7 +202,8 @@ func (s *readinessState) miciSnapshotAt(now time.Time) miciObserved {
 	out := miciObserved{
 		ready: s.ready, publisherConnected: s.publisherConnected,
 		interfaceName: s.interfaceName, bindAddress: s.bindAddress,
-		lastError: s.lastError,
+		lastError:   s.lastError,
+		feedIngress: make([]miciFeedIngress, 0, len(miciFeedNames)),
 	}
 	for feedIndex, feed := range miciFeedNames {
 		if feed == "driver" && !s.managed {
@@ -226,19 +231,21 @@ func ingressLaneSnapshot(lane ingressLaneStats, now time.Time) (*float64, *int64
 	if age <= miciIngressWindow.Milliseconds() {
 		cutoff := now.Add(-miciIngressWindow)
 		samples := lane.frameTimes
-		for len(samples) > 0 && samples[0].Before(cutoff) {
-			samples = samples[1:]
-		}
-		if len(samples) >= 2 {
-			elapsed := samples[len(samples)-1].Sub(samples[0]).Seconds()
+		for i := 0; i+1 < len(samples); i++ {
+			first := samples[(lane.first+i)%len(samples)]
+			if first.Before(cutoff) {
+				continue
+			}
+			elapsed := lane.lastFrameAt.Sub(first).Seconds()
 			if elapsed > 0 {
-				fps := float64(len(samples)-1) / elapsed
+				fps := float64(len(samples)-1-i) / elapsed
 				// Arrival bursts are not useful readouts and must not invalidate
 				// the entire control response at the strict client decoder.
 				if fps <= miciIngressMaxFPS {
 					observedFPS = &fps
 				}
 			}
+			break
 		}
 	}
 	return observedFPS, &age

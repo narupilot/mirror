@@ -37,7 +37,9 @@ Each producer retains at most 4,096 metadata rows. Recording does not write
 files during streaming. Both files contain identifiers and timestamps without
 frame bytes, credentials, IPs, or Driver events. The bridge accepts only
 public feed/profile values and producer UUIDv4 epochs in the measurement
-files. It drops observations rather than waiting on recorder contention.
+files. Concurrent bridge inputs reserve independent slots. When the buffer
+fills or the final flush has begun, recording never blocks a media writer.
+The summary distinguishes recorder drops from frames missing a later stage.
 An abrupt shutdown can leave incomplete or missing trace files.
 
 The summary pairs identical feed/profile/epoch/sequence values and reports

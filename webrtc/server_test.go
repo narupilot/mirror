@@ -1419,13 +1419,83 @@ func TestPeerEstablishmentTimeoutCleansSessionAndCanBeCanceled(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		p := &peerSession{id: 99, server: s, pc: pc, feeds: make(map[string]*peerFeed), closed: make(chan struct{})}
+		p := &peerSession{id: 99, server: s, pc: pc, feeds: make(map[string]*peerFeed), transportReady: make(chan struct{}), closed: make(chan struct{})}
 		pc.OnConnectionStateChange(func(state webrtc.PeerConnectionState) { p.connectionStateChanged(state) })
 		s.mu.Lock()
 		s.peers[p.id] = p
 		s.mu.Unlock()
 		return s, p
 	}
+	t.Run("first IDR waits for sender transport", func(t *testing.T) {
+		s, p := newSession(t)
+		defer s.Close()
+		sub, err := s.broker.Subscribe("ui", Primary)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer sub.Close()
+		written := make(chan struct{}, 1)
+		feed := &peerFeed{request: requestFeed{ID: "ui", Profile: Primary}, sub: sub,
+			write: func(media.Sample) error { written <- struct{}{}; return nil }}
+		go p.pump(feed)
+		if err := s.broker.Publish(testIDR()); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case <-written:
+			t.Fatal("startup IDR consumed before sender transport was connected")
+		case <-time.After(20 * time.Millisecond):
+		}
+		p.connectionStateChanged(webrtc.PeerConnectionStateConnected)
+		p.connectionStateChanged(webrtc.PeerConnectionStateConnected)
+		select {
+		case <-written:
+		case <-time.After(time.Second):
+			t.Fatal("first IDR was not delivered on connect")
+		}
+		if requests := s.TakeKeyframeRequests(); len(requests) != 0 {
+			t.Fatal("a buffered IDR should not force another encode")
+		}
+	})
+	checkStartupRecovery := func(t *testing.T, overflow bool) {
+		s, p := newSession(t)
+		defer s.Close()
+		sub, err := s.broker.Subscribe("wide", Secondary)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer sub.Close()
+		unit := testIDRAtLevel("wide", Secondary, 0x1f)
+		unit.SourceEpoch, unit.ClockDomain = "setup", string(ClockMonotonic)
+		count := QueueCapacity
+		if overflow {
+			count++
+		}
+		for i := 0; i < count; i++ {
+			if err = s.broker.Publish(unit); err != nil {
+				t.Fatal(err)
+			}
+			unit.Sequence++
+			unit.Timestamp += time.Millisecond
+			unit.Keyframe, unit.Payload = false, annexB([]byte{0x41, 0x88})
+		}
+		if !overflow {
+			// A secondary can go stale without the next frame filling the queue.
+			time.Sleep(maxQueuedFrameAge + time.Millisecond)
+		}
+		p.connectionStateChanged(webrtc.PeerConnectionStateConnected)
+		if !p.waitForTransport(sub) {
+			t.Fatal("connected subscription was discarded")
+		}
+		if got := s.TakeKeyframeRequests(); len(got) != 1 || got[0] != (KeyframeRequest{Feed: "wide", Profile: Secondary}) {
+			t.Fatalf("expected one request for the stalled feed, got %v", got)
+		}
+		if len(sub.queue) != 0 {
+			t.Fatal("stale startup frames survived transport readiness")
+		}
+	}
+	t.Run("overflow during setup requests a fresh IDR", func(t *testing.T) { checkStartupRecovery(t, true) })
+	t.Run("expired IDR during setup requests a fresh IDR", func(t *testing.T) { checkStartupRecovery(t, false) })
 	t.Run("expires unconnected peer", func(t *testing.T) {
 		s, p := newSession(t)
 		defer s.Close()
@@ -1475,5 +1545,126 @@ func TestLoopbackHandlerAndListenerRejectExternalBind(t *testing.T) {
 	}
 	if err := s.ListenAndServe(context.Background(), "0.0.0.0:0"); err == nil {
 		t.Fatal("external bind accepted")
+	}
+}
+
+func BenchmarkPublishFanoutAnnexB(b *testing.B) {
+	for _, viewers := range []int{1, 8} {
+		b.Run(strconv.Itoa(viewers), func(b *testing.B) {
+			broker := NewBroker()
+			subs := make([]*Subscription, viewers)
+			for i := range subs {
+				var err error
+				subs[i], err = broker.Subscribe("ui", Primary)
+				if err != nil {
+					b.Fatal(err)
+				}
+			}
+			defer broker.Close()
+			unit := testIDR()
+			unit.Payload = append([]byte{0, 0, 0, 1, 0x65}, bytes.Repeat([]byte{0x55}, 64<<10)...)
+			peer := &peerSession{}
+			feed := &peerFeed{request: requestFeed{ID: "ui", Profile: Primary}, write: func(sample media.Sample) error {
+				if len(sample.Data) == 0 {
+					b.Fatal("empty frame")
+				}
+				return nil
+			}}
+			b.ReportAllocs()
+			b.SetBytes(int64(len(unit.Payload)))
+			b.ResetTimer()
+			for n := 0; n < b.N; n++ {
+				if err := broker.Publish(unit); err != nil {
+					b.Fatal(err)
+				}
+				for _, sub := range subs {
+					frame := <-sub.queue
+					feed.sub = sub
+					if err := peer.sendAccessUnit(feed, frame, time.Second/20); err != nil {
+						b.Fatal(err)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestPublishedAccessUnitIsOwnedAndSharedAcrossViewers(t *testing.T) {
+	b := NewBroker()
+	defer b.Close()
+	first, err := b.Subscribe("ui", Primary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := b.Subscribe("ui", Primary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unit := testIDR()
+	want := append([]byte(nil), toAnnexB(unit)...)
+	if err := b.Publish(unit); err != nil {
+		t.Fatal(err)
+	}
+	unit.Config[4] ^= 0xff
+	unit.Payload[4] ^= 0xff
+	a, c := <-first.queue, <-second.queue
+	if len(a.annexB) == 0 || len(c.annexB) == 0 || &a.annexB[0] != &c.annexB[0] {
+		t.Fatal("viewers did not share the immutable prepared access unit")
+	}
+	if !bytes.Equal(toAnnexB(a), want) || !bytes.Equal(toAnnexB(c), want) {
+		t.Fatal("producer mutation changed queued media")
+	}
+	if !a.matchesLevel(negotiatedH264ProfileLevelID) || !a.matchesLevel(h264ConstrainedBaselineLevel32) {
+		t.Fatal("validated level compatibility lost")
+	}
+}
+
+func TestPreparedLengthPrefixedAccessUnit(t *testing.T) {
+	length := func(nals ...[]byte) []byte {
+		var out []byte
+		for _, nal := range nals {
+			var size [4]byte
+			binary.BigEndian.PutUint32(size[:], uint32(len(nal)))
+			out = append(out, size[:]...)
+			out = append(out, nal...)
+		}
+		return out
+	}
+	unit := testIDR()
+	unit.Config = length([]byte{0x67, 0x42, 0xe0, 0x20}, []byte{0x68, 0xce})
+	unit.Payload = length([]byte{0x65, 0x88})
+	want := toAnnexB(unit)
+	b := NewBroker()
+	defer b.Close()
+	sub, err := b.Subscribe("ui", Primary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Publish(unit); err != nil {
+		t.Fatal(err)
+	}
+	got := <-sub.queue
+	if !bytes.Equal(toAnnexB(got), want) || got.matchesLevel(negotiatedH264ProfileLevelID) ||
+		!got.matchesLevel(h264ConstrainedBaselineLevel32) {
+		t.Fatal("length-prefixed normalization or level validation changed")
+	}
+}
+
+func TestPreparedAnnexBPreservesCanonicalNALs(t *testing.T) {
+	unit := testIDR()
+	// Three-byte prefixes and trailing_zero_8bits must not become RTP data.
+	unit.Payload = []byte{0, 0, 1, 0x65, 0x88, 0x84, 0, 0}
+	want := toAnnexB(unit)
+	b := NewBroker()
+	defer b.Close()
+	sub, err := b.Subscribe("ui", Primary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Publish(unit); err != nil {
+		t.Fatal(err)
+	}
+	if got := toAnnexB(<-sub.queue); !bytes.Equal(got, want) {
+		t.Fatalf("normalized NALs differ: got %x want %x", got, want)
 	}
 }

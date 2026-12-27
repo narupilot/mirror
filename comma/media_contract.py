@@ -1,4 +1,4 @@
-"""Hardware-independent contracts for a future read-only H.264 media path.
+"""Hardware-independent contracts for the read-only H.264 media path.
 
 This module deliberately has no socket, camera, encoder, or WebRTC integration.
 """
@@ -17,6 +17,7 @@ from typing import Callable, Generic, TypeVar
 CANONICAL_FEEDS = ("ui", "wide", "narrow", "driver")
 MAX_IPC_PAYLOAD = 8 * 1024 * 1024
 _IPC_HEADER = struct.Struct("!4sBBBBBBQQIII")
+IPC_HEADER_SIZE = _IPC_HEADER.size
 _IPC_MAGIC = b"CMIP"
 _IPC_VERSION = 2
 _FEED_INDEX = {feed: index for index, feed in enumerate(CANONICAL_FEEDS)}
@@ -122,8 +123,8 @@ _AU_KINDS = tuple(AccessUnitKind)
 _CLOCK_DOMAINS = tuple(ClockDomain)
 
 
-def encode_ipc_message(message: CapturedFrame | EncodedAccessUnit) -> bytes:
-    """Serialize one versioned, bounded IPC record with an explicit clock ID."""
+def encode_ipc_header(message: CapturedFrame | EncodedAccessUnit) -> bytes:
+    """Frame an owned payload without copying it into a second buffer."""
     feed_index = _FEED_INDEX[message.feed_id]
     if isinstance(message, CapturedFrame):
         message_type, kind, profile, width, height = 0, 0, 0, message.width, message.height
@@ -139,11 +140,15 @@ def encode_ipc_message(message: CapturedFrame | EncodedAccessUnit) -> bytes:
     clock_domain = _CLOCK_DOMAINS.index(message.clock_domain)
     return _IPC_HEADER.pack(_IPC_MAGIC, _IPC_VERSION, message_type, feed_index, kind,
                             profile, clock_domain, message.sequence, message.captured_at_ns, width, height,
-                            len(message.payload)) + message.payload
+                            len(message.payload))
 
 
-def decode_ipc_message(record: bytes) -> CapturedFrame | EncodedAccessUnit:
-    """Validate a complete IPC record before constructing owned message bytes."""
+def encode_ipc_message(message: CapturedFrame | EncodedAccessUnit) -> bytes:
+    return encode_ipc_header(message) + message.payload
+
+
+def decode_ipc_message(record: bytes, *, payload: bytes | None = None) -> CapturedFrame | EncodedAccessUnit:
+    """Validate one contiguous record or a header with a separately read owned payload."""
     if not isinstance(record, bytes) or len(record) < _IPC_HEADER.size:
         raise ValueError("truncated IPC header")
     magic, version, message_type, feed_index, kind, profile, clock_domain, sequence, captured_at_ns, width, height, size = (
@@ -157,10 +162,14 @@ def decode_ipc_message(record: bytes) -> CapturedFrame | EncodedAccessUnit:
         raise ValueError("unknown IPC clock domain")
     domain = _CLOCK_DOMAINS[clock_domain]
     valid_empty_marker = (message_type == 1 and kind == _AU_KINDS.index(AccessUnitKind.DISCONTINUITY))
-    if ((size < 1 and not valid_empty_marker) or size > MAX_IPC_PAYLOAD
-            or len(record) != _IPC_HEADER.size + size):
+    if (size < 1 and not valid_empty_marker) or size > MAX_IPC_PAYLOAD:
         raise ValueError("invalid IPC payload length")
-    payload = record[_IPC_HEADER.size:]
+    if payload is None:
+        if len(record) != IPC_HEADER_SIZE + size:
+            raise ValueError("invalid IPC payload length")
+        payload = record[IPC_HEADER_SIZE:]
+    elif len(record) != IPC_HEADER_SIZE or not isinstance(payload, bytes) or len(payload) != size:
+        raise ValueError("invalid IPC payload length")
     feed_id = CANONICAL_FEEDS[feed_index]
     if message_type == 0 and kind == 0 and profile == 0:
         return CapturedFrame(feed_id, sequence, captured_at_ns,

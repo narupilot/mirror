@@ -355,7 +355,7 @@ class VisionIpcRoadSourceTests(unittest.TestCase):
     def test_owned_nv12_payload_keeps_monotonic_camera_pts_and_layout(self):
         self.source.acquire("wide")
         client = FakeClient.instances[0]
-        original_buffer = FakeBuffer()
+        original_buffer = FakeBuffer(data=bytes(range(12)) + b"unused allocation tail")
         client.frames.append((7, 900_000_000, 950_000_000, original_buffer))
 
         frame = self.source.read_frame("wide")
@@ -374,6 +374,7 @@ class VisionIpcRoadSourceTests(unittest.TestCase):
         self.assertEqual(frame.orientation, "upstream_native")
         self.assertIs(type(frame.payload), bytes)
         original_payload = frame.payload
+        self.assertEqual(original_payload, bytes(range(12)))
         original_buffer.data[:] = b"z" * len(original_buffer.data)
         self.assertEqual(frame.payload, original_payload)
 

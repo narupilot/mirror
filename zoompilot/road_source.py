@@ -65,6 +65,7 @@ import uuid
 from typing import Callable, Mapping, Protocol
 
 from comma.media_contract import ClockDomain
+from zoompilot.h264_access_unit import AnnexBError, annex_b_types
 
 
 PINNED_ZOOMPILOT_COMMIT = "62258a0d7ca1cbcf2267013bf2f77319fddb3ba0"
@@ -155,38 +156,14 @@ V4L2_BUF_FLAG_KEYFRAME = 0x0008
 MAX_H264_UNIT_BYTES = 8 * 1024 * 1024
 
 
-def _annex_b_nal_types(data: bytes) -> tuple[int, ...] | None:
-    """Return Annex-B NAL types; reject empty/malformed start-code streams."""
-    starts: list[tuple[int, int]] = []
-    i = 0
-    while i + 3 <= len(data):
-        if data[i:i + 4] == b"\x00\x00\x00\x01":
-            starts.append((i, 4))
-            i += 4
-        elif data[i:i + 3] == b"\x00\x00\x01":
-            starts.append((i, 3))
-            i += 3
-        else:
-            i += 1
-    if not starts:
-        return None
-    if any(data[:starts[0][0]]):
-        raise ValueError("unexpected bytes before Annex-B start code")
-    types = []
-    for index, (start, prefix) in enumerate(starts):
-        end = starts[index + 1][0] if index + 1 < len(starts) else len(data)
-        nal = data[start + prefix:end].rstrip(b"\x00")
-        if not nal or nal[0] & 0x80:
-            raise ValueError("empty or invalid H.264 NAL header")
-        types.append(nal[0] & 0x1F)
-    if not types:
-        raise ValueError("Annex-B access unit contains no NAL units")
-    return tuple(types)
-
-
-def _length_prefixed_nal_types(data: bytes) -> tuple[int, ...]:
-    """Parse four-byte big-endian NAL lengths; fail closed on partial units."""
-    types = []
+def _h264_nal_types(data: bytes) -> set[int]:
+    """Recognize Annex-B or four-byte length framing without copying pictures."""
+    if b"\x00\x00\x01" in data:
+        try:
+            return annex_b_types(data, max_bytes=MAX_H264_UNIT_BYTES)
+        except AnnexBError as exc:
+            raise ValueError(str(exc)) from exc
+    types = set()
     offset = 0
     while offset < len(data):
         if len(data) - offset < 4:
@@ -195,22 +172,13 @@ def _length_prefixed_nal_types(data: bytes) -> tuple[int, ...]:
         offset += 4
         if size < 1 or size > len(data) - offset:
             raise ValueError("invalid H.264 NAL length")
-        nal = data[offset:offset + size]
-        if nal[0] & 0x80:
+        if data[offset] & 0x80:
             raise ValueError("invalid H.264 NAL header")
-        types.append(nal[0] & 0x1F)
+        types.add(data[offset] & 0x1F)
         offset += size
     if not types:
         raise ValueError("H.264 access unit contains no NAL units")
-    return tuple(types)
-
-
-def _h264_nal_types(data: bytes) -> tuple[int, ...]:
-    """Recognize Annex-B or four-byte length framing without decoding pixels."""
-    annex_b = _annex_b_nal_types(data)
-    if annex_b is not None:
-        return annex_b
-    return _length_prefixed_nal_types(data)
+    return types
 
 
 class _CerealMessaging(Protocol):
@@ -367,8 +335,7 @@ class H264CerealSource:
                 # Upstream video.py concatenates EncodeData.header and .data
                 # as a single H.264 byte stream. Validate NAL boundaries here;
                 # do not infer an IDR from the V4L2 metadata flag alone.
-                header_types = _h264_nal_types(header) if header else ()
-                if header and not ({7, 8} <= set(header_types)):
+                if header and not {7, 8} <= _h264_nal_types(header):
                     raise ValueError("codec header must contain SPS and PPS NAL units")
                 payload_types = _h264_nal_types(payload) if payload else ()
                 contains_idr = 5 in payload_types
@@ -706,12 +673,12 @@ class VisionIpcRoadSource:
                     raise ValueError("VisionIPC frame buffer is empty")
                 if exported_size > self._max_frame_bytes:
                     raise ValueError("VisionIPC frame exceeds configured byte limit")
-                payload = exported.tobytes()
-                if len(payload) != exported_size:
-                    raise ValueError("VisionIPC exported byte count changed during copy")
-                # The UV plane must contain at least ceil(height / 2) rows.
-                if uv_offset > exported_size or exported_size - uv_offset < stride * ((height + 1) // 2):
+                # Validate the complete layout before copying. VisionBuf can
+                # include allocation padding beyond the last UV row.
+                required = uv_offset + stride * ((height + 1) // 2)
+                if required > exported_size:
                     raise ValueError("VisionIPC UV plane is truncated")
+                payload = exported[:required].tobytes()
                 with self._lock:
                     self._last_error.pop(feed_id, None)
                     connection.last_source_eof_ns = timestamp_eof_ns

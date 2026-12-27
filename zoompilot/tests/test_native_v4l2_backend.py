@@ -15,7 +15,7 @@ from zoompilot.h264_profile import LEVEL_31, LEVEL_32
 from zoompilot.native_v4l2_backend import (
     NativeEncodedOutput, NativeV4L2Error, NativeV4L2Session, PRODUCT_DEVICE, _INPUT_HEADER, _OUTPUT_HEADER,
     _CONTROL_ACK, _CONTROL_REQUEST, _BitrateAck, _InputFrame, _decode_output,
-    _encode_bitrate_request, _encode_input, _sps_profile_level, target_bitrate_bps,
+    _encode_bitrate_request, _encode_input_parts, _sps_profile_level, target_bitrate_bps,
     validate_helper_runtime, MIN_BITRATE_BPS, MAX_BITRATE_BPS,
 )
 
@@ -48,6 +48,27 @@ class NativeProtocolTests(TestCase):
         session._started = True
         session._config = CONFIG
         return session
+
+    @staticmethod
+    def _sample(sequence):
+        return MediaInput("wide", sequence, sequence * 1_000, ClockDomain.MONOTONIC_NS,
+                          320, 240, bytes(320 * 240 * 3 // 2),
+                          RawLayout(SourceFormat.NV12, stride=320, uv_offset=320 * 240,
+                                    orientation="upstream_native"))
+
+    def test_replacing_pending_raw_input_cannot_extend_first_picture_timeout(self):
+        session = self._session()
+        self.addCleanup(session.close)
+        with mock.patch("zoompilot.native_v4l2_backend.time.monotonic") as now:
+            now.return_value = 10.0
+            session.submit_frame(self._sample(1), epoch="test")
+            now.return_value = 11.9
+            session.submit_frame(self._sample(2), epoch="test")
+            self.assertIsNone(session.read_latest())
+            now.return_value = 12.1
+            with self.assertRaisesRegex(NativeV4L2Error, "output stalled"):
+                session.read_latest()
+        self.assertIsNone(session._input)
 
     def test_secondary_profile_matches_documented_camera_scale(self):
         self.assertEqual(secondary_size(1344, 760), (448, 254))
@@ -126,7 +147,10 @@ class NativeProtocolTests(TestCase):
     def test_cmri_preserves_padded_nv12_stride_uv_offset_and_clock_metadata(self):
         raw = bytes(range(40))
         frame = _InputFrame(raw, "nv12", 4, 2, 8, 24, 9, 1234567890123, "road-epoch")
-        record = _encode_input(frame, PRIMARY)
+        prefix, payload = _encode_input_parts(frame, PRIMARY)
+        self.assertIs(payload.obj, raw)
+        self.assertTrue(payload.readonly)
+        record = b"".join((prefix, payload))
         self.assertEqual(len(record[:_INPUT_HEADER.size]), 46)
         values = _INPUT_HEADER.unpack(record[:_INPUT_HEADER.size])
         self.assertEqual(values, (b"CMRI", 1, 2, 0, 0, 4, 2, 8, 24, 9,
@@ -135,10 +159,12 @@ class NativeProtocolTests(TestCase):
 
     def test_cmri_rgba_contract_and_malformed_nv12_rejected(self):
         rgba = _InputFrame(bytes(4 * 2 * 2), "rgba", 2, 2, 8, 0, 1, 1000, "ui")
-        self.assertEqual(_INPUT_HEADER.unpack(_encode_input(rgba, PRIMARY)[:46])[2:5], (1, 0, 0))
+        prefix, pixels = _encode_input_parts(rgba, PRIMARY)
+        self.assertEqual(_INPUT_HEADER.unpack_from(prefix)[2:5], (1, 0, 0))
+        self.assertEqual(pixels, rgba.payload)
         bad = _InputFrame(bytes(20), "nv12", 4, 2, 8, 16, 1, 1000, "wide")
         with self.assertRaisesRegex(ValueError, "NV12 planes"):
-            _encode_input(bad, SECONDARY)
+            _encode_input_parts(bad, SECONDARY)
 
     def test_cmro_reads_config_then_real_idr_and_p_frame_with_exact_source_metadata(self):
         config = _decode_output(io.BytesIO(cmro(0, config=CONFIG)), (320, 240))
@@ -151,6 +177,14 @@ class NativeProtocolTests(TestCase):
         p = _decode_output(io.BytesIO(cmro(2, payload=PFRAME)), (320, 240))
         self.assertEqual(p.kind, "p")
         self.assertEqual(_sps_profile_level(config.config), (0x42, 0xE0, 0x1F))
+
+    def test_annex_b_mixed_prefixes_and_padding_check_every_nal(self):
+        from zoompilot.h264_access_unit import parse_annex_b_units
+        mixed = b"\0" * 3 + SPS + PPS[1:] + IDR + b"\0\0"
+        self.assertEqual(parse_annex_b_units(mixed), [(7, SPS), (8, PPS), (5, IDR)])
+        for bad in (b"junk" + IDR, IDR + b"\0\0\1", IDR + b"\0\0\1\x80", IDR + b"\0\0\1\0\0"):
+            with self.subTest(data=bad), self.assertRaises(NativeV4L2Error):
+                _decode_output(io.BytesIO(cmro(1, payload=bad)), (320, 240))
 
     def test_cmra_ack_is_bounded_and_request_framing_is_fixed(self):
         request = _encode_bitrate_request(9, 450_000)
@@ -200,6 +234,8 @@ class NativeProtocolTests(TestCase):
                 self.stdout = PipeReader()
                 self.stdin = self
                 self.request_ids = []
+                self.frames = []
+                self.first_written = threading.Event()
                 self.mode = mode
 
             def poll(self):
@@ -208,7 +244,10 @@ class NativeProtocolTests(TestCase):
             def write(self, data):
                 raw = bytes(data)
                 magic = raw[:4]
-                if magic == b"CMRC":
+                if magic == b"CMRI":
+                    self.frames.append(_INPUT_HEADER.unpack_from(raw)[9])
+                    self.first_written.set()
+                elif magic == b"CMRC":
                     fields = _CONTROL_REQUEST.unpack(raw)
                     _, version, op, reserved, request_id, requested = fields
                     self.request_ids.append(request_id)
@@ -238,17 +277,32 @@ class NativeProtocolTests(TestCase):
 
         process = FakeProcess()
         session = self._session(process)
-        process.stdout.feed(cmro(0, config=CONFIG))
-        session._expected[7] = (1234567000, "fixture-epoch")
+        self.addCleanup(session.close)
+        session._config = b""
         session._threads = [threading.Thread(target=session._write_loop, daemon=True),
                             threading.Thread(target=session._read_loop, daemon=True)]
         for worker in session._threads:
             worker.start()
+        session.submit_frame(self._sample(7), epoch="fixture-epoch")
+        self.assertTrue(process.first_written.wait(1))
+        session.submit_frame(self._sample(8), epoch="fixture-epoch")
+        session.submit_frame(self._sample(9), epoch="fixture-epoch")
+        process.stdout.feed(cmro(0, captured=7000, config=CONFIG) + cmro(1, captured=7000, payload=IDR))
+        # The control can round-trip even with a queued IDR, but another raw
+        # frame must wait until the dispatcher consumes the reference.
         self.assertEqual(session.set_bitrate(500_000), 500_000)
+        self.assertEqual(process.frames, [7])
+        process.first_written.clear()
+        self.assertEqual(session.read_latest().sequence, 7)
+        self.assertTrue(process.first_written.wait(1))
+        self.assertEqual(process.frames, [7, 9])
+        process.stdout.feed(cmro(2, sequence=9, captured=9000, payload=PFRAME))
         self.assertEqual(session.bitrate_bps, 500_000)
         self.assertEqual(session.output_profile_level, (0x42, 0xE0, 0x1F))
         with self.assertRaisesRegex(NativeV4L2Error, "prior rate restored"):
             session.set_bitrate(600_000)
+        picture = session.read_latest()
+        self.assertEqual((picture.sequence, picture.kind, picture.config), (9, "p", CONFIG))
         self.assertEqual(session.bitrate_bps, 500_000)
         self.assertEqual(process.request_ids, [1, 2])
         session.close()
@@ -303,16 +357,16 @@ class NativeProtocolTests(TestCase):
         recovery_p = NativeEncodedOutput(4, 4_000, "epoch", "p", b"", PFRAME)
         recovery_idr = NativeEncodedOutput(5, 5_000, "epoch", "idr", b"", IDR)
         session._decoder_ready = True
-        session._output.put_nowait(old_p)
+        session._output = old_p
 
         session.request_keyframe()
         self.assertEqual(process.signals, [__import__("signal").SIGUSR1])
         self.assertFalse(session._decoder_ready)
-        self.assertTrue(session._output.empty())
+        self.assertIsNone(session._output)
         # This represents a reader completion already in flight when PLI is
         # requested. The output lock serializes it after the recovery gate.
         self.assertFalse(session._queue_video_event(recovery_p))
-        self.assertTrue(session._output.empty())
+        self.assertIsNone(session._output)
         self.assertTrue(session._queue_video_event(recovery_idr))
         self.assertTrue(session._decoder_ready)
         output = session.read_latest()
@@ -340,7 +394,7 @@ class NativeProtocolTests(TestCase):
         self.assertEqual(session._failure, "native encoder keyframe request failed")
         self.assertTrue(process.terminated)
         self.assertFalse(session._decoder_ready)
-        self.assertTrue(session._output.empty())
+        self.assertIsNone(session._output)
 
     def test_keyframe_signal_is_serialized_with_close(self):
         entered_signal = threading.Event()
@@ -480,8 +534,10 @@ class NativeProtocolTests(TestCase):
                     write_started.set()
                     release_bad_write.wait(1.0)
                     raise BrokenPipeError("synthetic V4L2 input failure")
-                self.bytes_written.extend(data)
-                return len(data)
+                # The header and payload may each take several write calls.
+                accepted = min(len(data), 17 if not self.bytes_written else 4093)
+                self.bytes_written.extend(data[:accepted])
+                return accepted
 
             def close(self):
                 self.closed = True
@@ -513,25 +569,33 @@ class NativeProtocolTests(TestCase):
 
         blocked_process = Process(Sink(blocks=True))
         blocked = self._session(blocked_process)
-        blocked._input.put_nowait(_InputFrame(bytes(320 * 240 * 3 // 2), "nv12", 320, 240,
-                                              320, 320 * 240, 1, 1_000, "blocked-epoch"))
+        self.addCleanup(blocked.close)
+        blocked.submit_frame(self._sample(1), epoch="blocked-epoch")
         blocked_writer = threading.Thread(target=blocked._write_loop, name="test-blocked-wide-input", daemon=True)
         blocked._threads = [blocked_writer]
         blocked_writer.start()
         self.assertTrue(write_started.wait(1.0), "slow helper should block in its own stdin writer")
+        # One frame is in flight. A second pending raw frame can be replaced
+        # without retiring the helper or losing any encoded references.
+        for sequence in (2, 3, 4):
+            self.assertTrue(blocked.submit_frame(self._sample(sequence), epoch="blocked-epoch"))
+        self.assertEqual(blocked._input.sequence, 4)
+        self.assertEqual(blocked._expected, {1: (1_000, "blocked-epoch")})
 
         healthy_process = Process(Sink())
         healthy = self._session(healthy_process)
-        healthy._input.put_nowait(_InputFrame(bytes(320 * 240 * 3 // 2), "nv12", 320, 240,
-                                              320, 320 * 240, 2, 2_000, "healthy-epoch"))
+        self.addCleanup(healthy.close)
         healthy_writer = threading.Thread(target=healthy._write_loop, name="test-healthy-wide-input", daemon=True)
         healthy._threads = [healthy_writer]
         healthy_writer.start()
+        healthy.submit_frame(self._sample(2), epoch="healthy-epoch")
         deadline = time.monotonic() + 1.0
-        while len(healthy_process.stdin.bytes_written) == 0 and time.monotonic() < deadline:
+        size = _INPUT_HEADER.size + len(b"healthy-epoch") + len(self._sample(2).payload)
+        while len(healthy_process.stdin.bytes_written) < size and time.monotonic() < deadline:
             time.sleep(0.005)
-        self.assertGreater(len(healthy_process.stdin.bytes_written), 0,
-                           "sibling feed input must progress while one helper pipe is blocked")
+        written = healthy_process.stdin.bytes_written
+        self.assertEqual(_INPUT_HEADER.unpack_from(written)[9], 2)
+        self.assertEqual(written[_INPUT_HEADER.size:], b"healthy-epoch" + self._sample(2).payload)
         self.assertIsNone(healthy._failure)
 
         release_bad_write.set()

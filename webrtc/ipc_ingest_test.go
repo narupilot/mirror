@@ -153,3 +153,31 @@ func TestDriverSourceEnvelopeIsFencedByOwnerConsent(t *testing.T) {
 		}
 	}
 }
+
+func BenchmarkReadSourceEnvelope(b *testing.B) {
+	unit := testIDR()
+	payload := append([]byte{0, 0, 0, 1, 0x65}, bytes.Repeat([]byte{0x55}, 64<<10)...)
+	record := encodeFixtureEnvelope(1, 0, 0, 0, "boot-A", unit.Config, payload, 1)
+	b.ReportAllocs()
+	b.SetBytes(int64(len(record)))
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if _, err := ReadSourceEnvelope(bytes.NewReader(record)); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func TestReadSourceEnvelopeSlicesCannotOverwriteAdjacentFields(t *testing.T) {
+	unit := testIDR()
+	record := encodeFixtureEnvelope(1, 0, 0, 0, "boot-A", unit.Config, unit.Payload, 1)
+	got, err := ReadSourceEnvelope(bytes.NewReader(record))
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload := append([]byte(nil), got.Payload...)
+	_ = append(got.Config, 0xff)
+	if !bytes.Equal(got.Payload, payload) {
+		t.Fatal("appending to config modified payload")
+	}
+}

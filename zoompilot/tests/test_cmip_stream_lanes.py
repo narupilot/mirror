@@ -103,10 +103,11 @@ class CMIPStreamLaneTests(unittest.TestCase):
                              "P frames after a skipped dependency escaped the UI lane")
             self.assertTrue(publisher.publish(record("ui", kind="p", sequence=4)))
             self.assertTrue(publisher.publish(record("ui", kind="idr", sequence=5)))
-            self.wait_for(lambda: len(ui.sent) == 2
-                          and publisher._streams[("ui", PRIMARY)].decoder_ready,
-                          "UI lane did not recover at the next IDR")
-            self.assertEqual([frame.kind for frame in ui.sent], ["idr", "idr"])
+            self.wait_for(lambda: len(ui.sent) == 2, "UI lane did not send the recovery IDR")
+            self.assertTrue(publisher.publish(record("ui", kind="p", sequence=6)))
+            self.wait_for(lambda: len(ui.sent) == 3, "UI lane did not resume after the recovery IDR")
+            self.assertEqual([(frame.kind, frame.sequence) for frame in ui.sent],
+                             [("idr", 1), ("idr", 5), ("p", 6)])
             self.assertLessEqual(len(publisher._streams), CMIPPublisher.MAX_STREAMS)
             self.assertEqual(len([s.writer for s in publisher._streams.values() if s.writer]), 3)
         publisher.close()

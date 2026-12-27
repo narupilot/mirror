@@ -7,9 +7,10 @@ import java.util.List;
 public final class ViewerSessionTest {
     private static final class Task {
         final long delay;
+        final long due;
         final Runnable run;
         boolean canceled;
-        Task(long delay, Runnable run) { this.delay = delay; this.run = run; }
+        Task(long delay, long now, Runnable run) { this.delay = delay; this.due = now + delay; this.run = run; }
     }
 
     private static final class FakePeer implements ViewerSession.Peer {
@@ -27,7 +28,8 @@ public final class ViewerSessionTest {
     private static final class Fixture implements ViewerSession.Listener {
         final List<Task> tasks = new ArrayList<>();
         final List<FakePeer> peers = new ArrayList<>();
-        final ViewerSession session = new ViewerSession(this::schedule, feed -> {
+        long now;
+        final ViewerSession session = new ViewerSession(this::schedule, () -> now, feed -> {
             FakePeer peer = new FakePeer();
             peers.add(peer);
             return peer;
@@ -35,7 +37,7 @@ public final class ViewerSessionTest {
         byte[] frame;
 
         ViewerSession.Cancel schedule(long delay, Runnable run) {
-            Task task = new Task(delay, run);
+            Task task = new Task(delay, now, run);
             tasks.add(task);
             return () -> task.canceled = true;
         }
@@ -44,6 +46,7 @@ public final class ViewerSessionTest {
         void fire(long delay) {
             Task task = last();
             check(task.delay == delay && !task.canceled, "active timer " + delay);
+            now = Math.max(now, task.due);
             task.run.run();
         }
         void state(String expected, boolean visible) {
@@ -55,6 +58,21 @@ public final class ViewerSessionTest {
     }
 
     public static void main(String[] args) {
+        Fixture steady = new Fixture();
+        steady.session.switchFeed("ui");
+        steady.peer().frame();
+        int steadyTimers = steady.tasks.size();
+        for (int i = 0; i < 100; i++) steady.peer().frame();
+        check(steady.tasks.size() == steadyTimers,
+                "steady playback must not schedule a new watchdog per frame");
+        steady.now = 1000;
+        steady.peer().frame();
+        steady.fire(1500);
+        steady.state("receiving", true);
+        check(steady.last().delay == 1000, "watchdog uses time since the latest frame");
+        steady.fire(1000);
+        steady.state("stale", false);
+        steady.session.close();
         Fixture fixture = new Fixture();
         fixture.session.switchFeed("ui");
         fixture.state("connecting", false);
@@ -62,10 +80,10 @@ public final class ViewerSessionTest {
         Task connectTimeout = fixture.last();
         first.frame();
         fixture.state("receiving", true);
-        Task obsoleteWatchdog = fixture.last();
+        Task watchdog = fixture.last();
         first.frame();
         connectTimeout.run.run();
-        obsoleteWatchdog.run.run();
+        check(fixture.last() == watchdog, "fresh frame keeps existing watchdog");
         fixture.state("receiving", true);
         fixture.fire(1500);
         fixture.state("stale", false);

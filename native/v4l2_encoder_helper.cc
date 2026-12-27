@@ -337,7 +337,7 @@ Args parse_args(int argc, char **argv) {
   return a;
 }
 
-InputFrame parse_frame_header(const Args &a, std::array<uint8_t,46> &h) {
+void read_frame(const Args &a, const std::array<uint8_t,46> &h, InputFrame &f) {
   if (memcmp(h.data(), "CMRI", 4) || h[4] != 1 || h[5] != uint8_t(a.format) || h[6] != uint8_t(a.profile) || h[7] != 0) fail("invalid CMRI header");
   uint32_t width = be32(&h[8]), height = be32(&h[12]), stride = be32(&h[16]), uv = be32(&h[20]);
   uint64_t seq = be64(&h[24]), capture = be64(&h[32]);
@@ -347,22 +347,21 @@ InputFrame parse_frame_header(const Args &a, std::array<uint8_t,46> &h) {
       capture>uint64_t(std::numeric_limits<int64_t>::max()) || !epoch_len || epoch_len > kMaxEpoch || payload_len > kMaxRaw) fail("input metadata does not match negotiated session");
   size_t minimum = a.format == Format::kRgba ? size_t(stride) * height : std::max<size_t>(uv + size_t(stride) * (height / 2), size_t(stride) * height * 3 / 2);
   if (payload_len != minimum) fail("raw frame length mismatch");
-  InputFrame f; f.sequence = seq; f.captured_ns = capture;
+  f.sequence = seq; f.captured_ns = capture;
   f.epoch.resize(epoch_len); read_exact(reinterpret_cast<uint8_t *>(f.epoch.data()), epoch_len);
   f.pixels.resize(payload_len); read_exact(f.pixels.data(), payload_len);
   if (f.epoch.find('\0') != std::string::npos || !std::all_of(f.epoch.begin(),f.epoch.end(),[](unsigned char c){return c>=0x21&&c<=0x7e;})) fail("invalid epoch");
-  return f;
 }
 
-InputCommand read_command(const Args &a, bool &eof) {
+bool read_command(const Args &a, InputCommand &command) {
   uint8_t magic[4]{};
-  if (!read_exact(magic,sizeof(magic),true)) { eof=true; return {}; }
-  eof=false;
+  if (!read_exact(magic,sizeof(magic),true)) return false;
   if (memcmp(magic,"CMRI",4)==0) {
     std::array<uint8_t,46> header{}; memcpy(header.data(),magic,4);
     read_exact(header.data()+4,header.size()-4);
-    InputCommand command; command.kind=InputCommand::Kind::kFrame;
-    command.frame=parse_frame_header(a,header); return command;
+    command.kind=InputCommand::Kind::kFrame;
+    read_frame(a,header,command.frame);
+    return true;
   }
   if (memcmp(magic,"CMRC",4)==0) {
     std::array<uint8_t,20> record{}; memcpy(record.data(),magic,4);
@@ -372,8 +371,9 @@ InputCommand read_command(const Args &a, bool &eof) {
     BitrateControl control{be64(&record[8]),be32(&record[16])};
     if(!control.request_id || control.bitrate<96000 || control.bitrate>20000000)
       fail("native bitrate control is outside its bound");
-    InputCommand command; command.kind=InputCommand::Kind::kSetBitrate;
-    command.control=control; return command;
+    command.kind=InputCommand::Kind::kSetBitrate;
+    command.control=control;
+    return true;
   }
   fail("unknown native input record magic");
 }
@@ -588,43 +588,61 @@ struct Device {
 
 void rgba_to_nv12(const InputFrame &f, uint32_t width, uint32_t height, uint32_t stride, uint32_t uv,
                   uint32_t rgba_stride, uint8_t *dst) {
-  memset(dst, 16, uv); memset(dst + uv, 128, size_t(stride) * height / 2);
-  // BT.601 limited-range integer transform, RGBA byte order. 2x2 chroma average.
-  for (uint32_t y = 0; y < height; ++y) for (uint32_t x = 0; x < width; ++x) {
-    const uint8_t *px = f.pixels.data() + size_t(y) * rgba_stride + size_t(x) * 4;
-    int r = px[0], g = px[1], b = px[2];
-    dst[size_t(y) * stride + x] = uint8_t(std::clamp(((66*r + 129*g + 25*b + 128) >> 8) + 16, 16, 235));
-  }
-  for (uint32_t y = 0; y < height; y += 2) for (uint32_t x = 0; x < width; x += 2) {
-    int us = 0, vs = 0;
-    for (uint32_t dy = 0; dy < 2; ++dy) for (uint32_t dx = 0; dx < 2; ++dx) {
-      const uint8_t *px = f.pixels.data() + size_t(y + dy) * rgba_stride + size_t(x + dx) * 4;
-      int r=px[0], g=px[1], b=px[2]; us += ((-38*r - 74*g + 112*b + 128) >> 8) + 128; vs += ((112*r - 94*g - 18*b + 128) >> 8) + 128;
+  // BT.601 limited range. Bias before shifting to keep all sums positive.
+  // For 8-bit RGB this yields Y [16,235] and U,V [16,240] without clamps.
+  const uint8_t *pixels = f.pixels.data();
+  for (uint32_t y = 0; y < height; ++y) {
+    const uint8_t *row = pixels + size_t(y) * rgba_stride;
+    uint8_t *luma = dst + size_t(y) * stride;
+    for (size_t x = 0; x < width; ++x) {
+      const uint8_t *p = row + 4*x;
+      luma[x] = uint8_t((16*256 + 128 + 66*p[0] + 129*p[1] + 25*p[2]) >> 8);
     }
-    size_t pos = uv + size_t(y / 2) * stride + x;
-    dst[pos] = uint8_t(std::clamp(us / 4, 16, 240)); dst[pos + 1] = uint8_t(std::clamp(vs / 4, 16, 240));
+  }
+  for (uint32_t y = 0; y < height; y += 2) {
+    const uint8_t *top = pixels + size_t(y) * rgba_stride;
+    uint8_t *chroma = dst + uv + size_t(y / 2) * stride;
+    for (size_t x = 0; x < width; x += 2) {
+      unsigned us = 0, vs = 0;
+      // Round each pixel before the 2x2 average, as in the scalar path.
+      auto color = [&](const uint8_t *p) {
+        us += (128*256 + 128 - 38*p[0] - 74*p[1] + 112*p[2]) >> 8;
+        vs += (128*256 + 128 + 112*p[0] - 94*p[1] - 18*p[2]) >> 8;
+      };
+      const uint8_t *p = top + 4*x;
+      color(p); color(p+4);
+      color(p+rgba_stride); color(p+rgba_stride+4);
+      chroma[x] = uint8_t(us / 4);
+      chroma[x+1] = uint8_t(vs / 4);
+    }
   }
 }
 
 void pack_input(const Device &d, const Args &a, const InputFrame &f, uint8_t *dst) {
-  if (!dst || d.in_bytes < d.in_uv || f.pixels.empty()) fail("invalid native input buffer");
-  // Reused ION allocations may contain an older frame in padding; initialize
-  // the entire driver-sized buffer before writing visible pixels.
-  memset(dst, 0, d.in_bytes);
+  const size_t y_bytes = size_t(d.in_stride) * a.height;
+  const size_t uv_end = d.in_uv + size_t(d.in_stride) * (a.height / 2);
+  if (!dst || f.pixels.empty() || d.in_stride < a.width || d.in_uv < y_bytes || d.in_bytes < uv_end)
+    fail("invalid native input buffer");
+  // Overwrite every byte in the reused ION buffer, but don't clear visible
+  // pixels twice. Never copy padding from the source VisionIPC buffer.
+  memset(dst + y_bytes, 16, d.in_uv - y_bytes);
+  memset(dst + uv_end, 0, d.in_bytes - uv_end);
+  const size_t padding = d.in_stride - a.width;
   if (a.format == Format::kRgba) {
     rgba_to_nv12(f, a.width, a.height, d.in_stride, d.in_uv, a.stride, dst);
-    return;
+  } else if (a.format != Format::kNv12) {
+    fail("unsupported native input format");
   }
-  if (a.format != Format::kNv12) fail("unsupported native input format");
-  memset(dst, 16, d.in_uv);
-  const size_t visible_uv_bytes = size_t(d.in_stride) * (a.height / 2);
-  if (d.in_uv + visible_uv_bytes > d.in_bytes) fail("negotiated NV12 buffer is shorter than visible planes");
-  memset(dst + d.in_uv, 128, visible_uv_bytes);
-  for (uint32_t y = 0; y < a.height; ++y)
-    memcpy(dst + size_t(y) * d.in_stride, f.pixels.data() + size_t(y) * a.stride, a.width);
-  for (uint32_t y = 0; y < a.height / 2; ++y)
-    memcpy(dst + d.in_uv + size_t(y) * d.in_stride,
-           f.pixels.data() + a.uv_offset + size_t(y) * a.stride, a.width);
+  auto fill_plane = [&](uint8_t *out, size_t source_offset, uint32_t rows, uint8_t neutral) {
+    if (!padding && a.format == Format::kRgba) return;
+    for (uint32_t y = 0; y < rows; ++y, out += d.in_stride) {
+      if (a.format == Format::kNv12)
+        memcpy(out, f.pixels.data() + source_offset + size_t(y) * a.stride, a.width);
+      if (padding) memset(out + a.width, neutral, padding);
+    }
+  };
+  fill_plane(dst, 0, a.height, 16);
+  fill_plane(dst + d.in_uv, a.uv_offset, a.height / 2, 128);
 }
 
 bool parse_annexb(const uint8_t *data, size_t size, bool &idr, bool &pframe,
@@ -926,21 +944,22 @@ bool capture_one(Device &d, const Args &a, Buffer &in, uint32_t in_index,
   if(d.fd<0) fail("cannot open configured V4L2 encoder");
   d.check_driver(); d.configure(a); d.start(); d.request_keyframe();
   // One input in flight; bounded latency and no dependent access units dropped.
-  uint32_t next=0; bool eof=false;
+  uint32_t next=0;
+  // capture_one returns only after input completion. Each CMRI fully
+  // overwrites the same session-local storage, including after a control.
+  InputCommand command;
   OutputValidator validator(a.out_width,a.out_height,a.h264_level_idc);
   validator.require_idr();
   std::string source_epoch;
   uint64_t last_sequence=0,last_capture=0;
-  while(true) {
-    if (stop_requested) break;
-    InputCommand command=read_command(a,eof); if(eof) break;
+  while (!stop_requested && read_command(a,command)) {
     if(command.kind==InputCommand::Kind::kSetBitrate) {
       uint32_t actual=0;
       bool accepted=d.set_bitrate(command.control.bitrate,actual);
       emit_bitrate_ack(command.control,accepted,actual);
       continue;
     }
-    InputFrame f=std::move(command.frame);
+    const InputFrame &f=command.frame;
     if (source_epoch.empty()) source_epoch=f.epoch;
     if (f.epoch!=source_epoch || (last_sequence && f.sequence<=last_sequence) ||
         (last_capture && f.captured_ns<=last_capture)) fail("source epoch/sequence/timestamp discontinuity requires encoder restart");

@@ -8,10 +8,8 @@ synthetic-test opt-in.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from collections import deque
 from io import BufferedReader
 import os
-import queue
 import re
 import subprocess
 import threading
@@ -398,7 +396,6 @@ class PersistentH264Session:
     subscriber decoder chain until a complete SPS/PPS plus IDR arrives.
     """
 
-    MAX_IN_FLIGHT = 2
     MAX_OUTPUT_STALL_SECONDS = 2.0
 
     def __init__(self, *, width: int, height: int, fps: int, encoder: str,
@@ -423,12 +420,12 @@ class PersistentH264Session:
             raise ValueError("encoder frame exceeds the byte bound")
         self._process = None
         self._packet_metadata = None
-        self._input: queue.Queue[_RawInput] = queue.Queue(maxsize=1)
-        self._output: queue.Queue[_EncodedOutput] = queue.Queue(maxsize=1)
-        self._pending = deque()
-        self._pending_lock = threading.Lock()
-        self._in_flight = threading.BoundedSemaphore(self.MAX_IN_FLIGHT)
-        self._output_lock = threading.Lock()
+        # Match the product's backpressure boundary. Replace only unencoded
+        # input, never an encoded reference while the dispatcher is busy.
+        self._io = threading.Condition()
+        self._input: _RawInput | None = None
+        self._pending: _RawInput | None = None
+        self._output: _EncodedOutput | None = None
         self._stop = threading.Event()
         self._failure: str | None = None
         self._closed = False
@@ -494,26 +491,23 @@ class PersistentH264Session:
         frame = _RawInput(pixels, sequence, captured_at_ns, epoch)
         if self._last_input_at is None:
             self._last_input_at = time.monotonic()
-        try:
-            self._input.put_nowait(frame)
-        except queue.Full:
-            try:
-                self._input.get_nowait()
-            except queue.Empty:
-                pass
-            self._input.put_nowait(frame)
+        with self._io:
+            if self._closed or self._stop.is_set():
+                raise FFmpegBackendError("persistent encoder session is closed")
+            self._input = frame
+            self._io.notify()
         return True
 
     def read_latest(self) -> _EncodedOutput | None:
         self.check_progress()
         self._raise_failure()
-        with self._output_lock:
-            if self._closed:
+        with self._io:
+            if self._closed or self._stop.is_set():
                 return None
-            try:
-                return self._output.get_nowait()
-            except queue.Empty:
-                return None
+            output, self._output = self._output, None
+            if output is not None:
+                self._io.notify()
+            return output
 
     def check_progress(self) -> None:
         if self._closed or self._failure is not None:
@@ -533,7 +527,7 @@ class PersistentH264Session:
     def _set_failure(self, message: str) -> None:
         if self._failure is None and not self._closed:
             self._failure = message
-            self._stop.set()
+            self._stop_io()
             process = self._process
             if process is not None and process.poll() is None:
                 try:
@@ -545,21 +539,14 @@ class PersistentH264Session:
         assert self._process is not None and self._process.stdin is not None
         stream = self._process.stdin
         while not self._stop.is_set():
-            try:
-                frame = self._input.get(timeout=0.05)
-            except queue.Empty:
-                continue
-            acquired = False
-            while not self._stop.is_set():
-                acquired = self._in_flight.acquire(timeout=0.05)
-                if acquired:
-                    break
-            if self._stop.is_set():
-                if acquired:
-                    self._in_flight.release()
-                return
-            with self._pending_lock:
-                self._pending.append(frame)
+            with self._io:
+                while not self._stop.is_set() and (
+                        self._input is None or self._pending is not None or self._output is not None):
+                    self._io.wait()
+                if self._stop.is_set():
+                    return
+                frame = self._pending = self._input
+                self._input = None
             try:
                 view = memoryview(frame.rgba)
                 while view and not self._stop.is_set():
@@ -567,11 +554,8 @@ class PersistentH264Session:
                     if not written:
                         raise BrokenPipeError("encoder input pipe made no progress")
                     view = view[written:]
+                del frame, view
             except (OSError, ValueError) as exc:
-                with self._pending_lock:
-                    if self._pending and self._pending[-1] is frame:
-                        self._pending.pop()
-                        self._in_flight.release()
                 if not self._stop.is_set():
                     self._set_failure("persistent FFmpeg input pipe failed")
                 return
@@ -610,53 +594,60 @@ class PersistentH264Session:
             else:
                 self._config_parts = {kind: nal for kind, nal in nals if kind in (7, 8)}
                 self._config = self._config_parts[7] + self._config_parts[8]
-        if self._config != old_config:
-            with self._output_lock:
-                self._decoder_ready = False
-                self._clear_output_locked()
-        with self._pending_lock:
-            if not self._pending:
-                raise FFmpegBackendError("encoder emitted a frame without source metadata")
-            source = self._pending.popleft()
-        self._in_flight.release()
-        if not self._config:
-            if is_idr:
-                raise FFmpegBackendError("encoder IDR is missing SPS/PPS configuration")
-            return
         payload = b"".join(nal for kind, nal in nals if kind not in (7, 8))
         if not payload or len(payload) > MAX_AU_BYTES or len(self._config) > MAX_CONFIG_BYTES:
             raise FFmpegBackendError("persistent encoder access unit exceeds bounds")
-        output = _EncodedOutput(source.sequence, source.captured_at_ns, source.epoch,
-                                "idr" if is_idr else "p", self._config, payload,
-                                self._completion_clock() if self._completion_clock is not None else None)
-        self.frames_encoded += 1
-        self._offer_output(output)
+        completed = self._completion_clock() if self._completion_clock is not None else None
+        with self._io:
+            if self._stop.is_set():
+                return
+            if self._config != old_config:
+                self._decoder_ready = False
+                self._output = None
+            source, self._pending = self._pending, None
+            if source is None:
+                raise FFmpegBackendError("encoder emitted a frame without source metadata")
+            if self._config:
+                self._offer_output(_EncodedOutput(source.sequence, source.captured_at_ns, source.epoch,
+                                                  "idr" if is_idr else "p", self._config, payload, completed))
+                self.frames_encoded += 1
+            elif is_idr:
+                raise FFmpegBackendError("encoder IDR is missing SPS/PPS configuration")
+            if self._output is None:
+                self._io.notify()
 
     def _offer_output(self, output: _EncodedOutput) -> None:
         if self._closed or self._stop.is_set():
             return
         self._last_output_at = time.monotonic()
         is_idr = output.kind == "idr"
-        with self._output_lock:
+        with self._io:
             if self._closed or self._stop.is_set():
                 return
             if not self._decoder_ready and not is_idr:
                 return
-            if self._output.full():
-                self._clear_output_locked()
+            if self._output is not None:
+                self._output = None
                 self.output_overflows += 1
                 self._decoder_ready = False
                 if not is_idr:
                     return
             if is_idr:
                 self._decoder_ready = True
-            self._output.put_nowait(output)
+            self._output = output
+
+    def _stop_io(self) -> None:
+        with self._io:
+            self._stop.set()
+            self._input = self._pending = self._output = None
+            self._decoder_ready = False
+            self._io.notify_all()
 
     def close(self) -> None:
         if self._closed:
             return
         self._closed = True
-        self._stop.set()
+        self._stop_io()
         process = self._process
         if process is None:
             self._reaped.set()
@@ -670,14 +661,6 @@ class PersistentH264Session:
                     pass
             self._reaper = threading.Thread(target=self._reap_process, name="comma-h264-reaper", daemon=True)
             self._reaper.start()
-        with self._output_lock:
-            self._decoder_ready = False
-            self._clear_output_locked()
-        while True:
-            try:
-                self._input.get_nowait()
-            except queue.Empty:
-                break
 
     @property
     def reaped(self) -> bool:
@@ -711,10 +694,3 @@ class PersistentH264Session:
                     thread.join(timeout=0.25)
         finally:
             self._reaped.set()
-
-    def _clear_output_locked(self) -> None:
-        while True:
-            try:
-                self._output.get_nowait()
-            except queue.Empty:
-                return

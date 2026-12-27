@@ -1,6 +1,7 @@
 package webrtcmirror
 
 import (
+	"bytes"
 	"encoding/binary"
 	"encoding/hex"
 	"errors"
@@ -22,45 +23,27 @@ func matchesNegotiatedH264Profile(nals [][]byte) bool {
 }
 
 func matchesNegotiatedH264ProfileID(nals [][]byte, profileLevelID [3]byte) bool {
-	if !supportedH264ProfileLevelID(profileLevelID) {
-		return false
-	}
-	foundSPS := false
+	return supportedH264ProfileLevelID(profileLevelID) && validatedH264Level(nals) == profileLevelID[2]
+}
+
+// Return zero unless every SPS is supported and describes the same level.
+// A decoder may select any parameter set, not just the first one.
+func validatedH264Level(nals [][]byte) byte {
+	var level byte
 	for _, nal := range nals {
 		if len(nal) == 0 || nal[0]&0x1f != 7 {
 			continue
 		}
-		// RFC 6184 Table 5 defines profile_idc=42/profile-iop=x1xx0000 as
-		// Constrained Baseline. Every SPS must match: a decoder can select
-		// a parameter set other than the first one.
-		if len(nal) < 4 || nal[1] != profileLevelID[0] ||
-			(nal[2]&0x4f) != (profileLevelID[1]&0x4f) || nal[3] != profileLevelID[2] {
-			return false
+		if len(nal) < 4 || !supportedH264ProfileLevelID([3]byte{nal[1], nal[2], nal[3]}) ||
+			(level != 0 && nal[3] != level) {
+			return 0
 		}
-		foundSPS = true
+		level = nal[3]
 	}
-	return foundSPS
+	return level
 }
 
-func matchesSupportedH264Profile(nals [][]byte) bool {
-	var selected [3]byte
-	found := false
-	for _, nal := range nals {
-		if len(nal) == 0 || nal[0]&0x1f != 7 {
-			continue
-		}
-		if len(nal) < 4 {
-			return false
-		}
-		id := [3]byte{nal[1], nal[2], nal[3]}
-		if !supportedH264ProfileLevelID(id) || (found && id[2] != selected[2]) {
-			return false
-		}
-		selected, found = id, true
-	}
-	return found
-}
-
+// RFC 6184 Table 5: profile_idc=42/profile-iop=x1xx0000 is Constrained Baseline.
 func supportedH264ProfileLevelID(value [3]byte) bool {
 	return value[0] == negotiatedH264ProfileLevelID[0] &&
 		(value[1]&0x4f) == (negotiatedH264ProfileLevelID[1]&0x4f) &&
@@ -340,11 +323,12 @@ func validateH264AnswerForFeeds(answer string, feeds []requestFeed, expectedLeve
 // A negotiated Level 3.2 receiver can also decode a lower Level 3.1 source.
 // The reverse is never permitted.
 func matchesH264SourceWithinLevel(nals [][]byte, negotiated [3]byte) bool {
-	if matchesNegotiatedH264ProfileID(nals, negotiated) {
-		return true
-	}
-	return negotiated == h264ConstrainedBaselineLevel32 &&
-		matchesNegotiatedH264ProfileID(nals, negotiatedH264ProfileLevelID)
+	return levelFitsReceiver(validatedH264Level(nals), negotiated)
+}
+
+func levelFitsReceiver(source byte, negotiated [3]byte) bool {
+	return supportedH264ProfileLevelID(negotiated) && (source == negotiated[2] ||
+		(negotiated == h264ConstrainedBaselineLevel32 && source == negotiatedH264ProfileLevelID[2]))
 }
 
 func parseH264ProfileLevelID(value string) ([3]byte, error) {
@@ -418,10 +402,13 @@ func parseAnnexB(data []byte) ([][]byte, error) {
 			return nil, errors.New("invalid Annex-B prefix")
 		}
 		begin := i + code
-		end := begin
-		for end < len(data) && startCodeAt(data, end) == 0 {
-			end++
+		// Both Annex-B prefixes end in 00 00 01. Any extra zero belongs
+		// to the delimiter or padding, and is trimmed from the previous NAL.
+		i = len(data)
+		if next := bytes.Index(data[begin:], []byte{0, 0, 1}); next >= 0 {
+			i = begin + next
 		}
+		end := i
 		for end > begin && data[end-1] == 0 {
 			end--
 		}
@@ -429,11 +416,6 @@ func parseAnnexB(data []byte) ([][]byte, error) {
 			return nil, errors.New("empty H.264 NAL")
 		}
 		out = append(out, data[begin:end])
-		i = begin + (end - begin)
-		// Find the next start code without treating payload bytes as a NAL prefix.
-		for i < len(data) && startCodeAt(data, i) == 0 {
-			i++
-		}
 	}
 	if len(out) == 0 {
 		return nil, errors.New("no H.264 NALs")
