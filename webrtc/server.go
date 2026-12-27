@@ -1034,7 +1034,8 @@ func (s *Server) handleOffer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := s.next.Add(1)
-	session := &peerSession{id: id, server: s, pc: pc, peerAddr: peer.Addr(), deviceID: deviceID, feeds: make(map[string]*peerFeed), driverGrant: grant, closed: make(chan struct{})}
+	session := &peerSession{id: id, server: s, pc: pc, peerAddr: peer.Addr(), deviceID: deviceID,
+		feeds: make(map[string]*peerFeed), driverGrant: grant, transportReady: make(chan struct{}), closed: make(chan struct{})}
 	s.mu.Lock()
 	if s.closed || !s.mediaEnabled || !s.deviceActive(deviceID) {
 		s.mu.Unlock()
@@ -1297,6 +1298,7 @@ type peerSession struct {
 	deviceID        string
 	feeds           map[string]*peerFeed
 	driverGrant     *DriverGrant
+	transportReady  chan struct{}
 	closed          chan struct{}
 	once            sync.Once
 	disconnectTimer *time.Timer
@@ -1367,7 +1369,33 @@ func (p *peerSession) startFeedWorkers(feeds []*peerFeed) error {
 	return nil
 }
 
+func (p *peerSession) waitForTransport(sub *Subscription) bool {
+	// Pion can silently discard writes before the local SRTP transport is
+	// ready. Keep the first IDR in the existing bounded subscription queue,
+	// subject to the same overflow, age, epoch and revocation checks.
+	select {
+	case <-p.closed:
+		return false
+	case <-sub.Done():
+		return false
+	case <-p.transportReady:
+	}
+	// A long handshake can outlast the queue of a running producer. Ask
+	// once for a fresh IDR only if that stream has lost its decode boundary.
+	sub.broker.mu.Lock()
+	closed := sub.closed
+	needsIDR := sub.sourceEpoch != "" && sub.pendingEpoch == "" && !sub.decodable
+	sub.broker.mu.Unlock()
+	if !closed && needsIDR {
+		p.server.requestKeyframe(sub.feed, sub.profile)
+	}
+	return !closed
+}
+
 func (p *peerSession) pump(feed *peerFeed) {
+	if !p.waitForTransport(feed.sub) {
+		return
+	}
 	for {
 		select {
 		case <-p.closed:
@@ -1530,6 +1558,11 @@ func (p *peerSession) revokeDriver(token DriverGrant) {
 func (p *peerSession) connectionStateChanged(state webrtc.PeerConnectionState) {
 	p.mu.Lock()
 	if state == webrtc.PeerConnectionStateConnected {
+		select {
+		case <-p.transportReady:
+		default:
+			close(p.transportReady)
+		}
 		if p.establishTimer != nil {
 			p.establishTimer.Stop()
 			p.establishTimer = nil

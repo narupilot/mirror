@@ -1419,13 +1419,70 @@ func TestPeerEstablishmentTimeoutCleansSessionAndCanBeCanceled(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		p := &peerSession{id: 99, server: s, pc: pc, feeds: make(map[string]*peerFeed), closed: make(chan struct{})}
+		p := &peerSession{id: 99, server: s, pc: pc, feeds: make(map[string]*peerFeed), transportReady: make(chan struct{}), closed: make(chan struct{})}
 		pc.OnConnectionStateChange(func(state webrtc.PeerConnectionState) { p.connectionStateChanged(state) })
 		s.mu.Lock()
 		s.peers[p.id] = p
 		s.mu.Unlock()
 		return s, p
 	}
+	t.Run("first IDR waits for sender transport", func(t *testing.T) {
+		s, p := newSession(t)
+		defer s.Close()
+		sub, err := s.broker.Subscribe("ui", Primary)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer sub.Close()
+		written := make(chan struct{}, 1)
+		feed := &peerFeed{request: requestFeed{ID: "ui", Profile: Primary}, sub: sub,
+			write: func(media.Sample) error { written <- struct{}{}; return nil }}
+		go p.pump(feed)
+		if err := s.broker.Publish(testIDR()); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case <-written:
+			t.Fatal("startup IDR consumed before sender transport was connected")
+		case <-time.After(20 * time.Millisecond):
+		}
+		p.connectionStateChanged(webrtc.PeerConnectionStateConnected)
+		p.connectionStateChanged(webrtc.PeerConnectionStateConnected)
+		select {
+		case <-written:
+		case <-time.After(time.Second):
+			t.Fatal("first IDR was not delivered on connect")
+		}
+		if requests := s.TakeKeyframeRequests(); len(requests) != 0 {
+			t.Fatal("a buffered IDR should not force another encode")
+		}
+	})
+	t.Run("overflow during setup requests a fresh IDR", func(t *testing.T) {
+		s, p := newSession(t)
+		defer s.Close()
+		sub, err := s.broker.Subscribe("wide", Secondary)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer sub.Close()
+		unit := testIDRAtLevel("wide", Secondary, 0x1f)
+		unit.SourceEpoch, unit.ClockDomain = "setup", string(ClockMonotonic)
+		for i := 0; i <= QueueCapacity; i++ {
+			if err = s.broker.Publish(unit); err != nil {
+				t.Fatal(err)
+			}
+			unit.Sequence++
+			unit.Timestamp += time.Millisecond
+			unit.Keyframe, unit.Payload = false, annexB([]byte{0x41, 0x88})
+		}
+		p.connectionStateChanged(webrtc.PeerConnectionStateConnected)
+		if !p.waitForTransport(sub) {
+			t.Fatal("connected subscription was discarded")
+		}
+		if got := s.TakeKeyframeRequests(); len(got) != 1 || got[0] != (KeyframeRequest{Feed: "wide", Profile: Secondary}) {
+			t.Fatalf("expected one request for the overflowing feed, got %v", got)
+		}
+	})
 	t.Run("expires unconnected peer", func(t *testing.T) {
 		s, p := newSession(t)
 		defer s.Close()
