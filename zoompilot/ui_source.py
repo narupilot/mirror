@@ -1,10 +1,8 @@
 """Bounded raw framebuffer handoff from the ZoomPilot UI process.
 
 The renderer callback only snapshots a bounded RGBA buffer into a one-frame
-mailbox. A worker thread serializes and writes the typed M1 frame over a local
-AF_UNIX stream socket. This module does not encode video, use IP networking, or
-include the receiving service; a receiver and parked-device proof are still
-required before this source can be used end to end.
+mailbox. A worker thread writes the typed frame over a private AF_UNIX
+stream socket to the receiver. This module does not encode video or use IP.
 
 The raylib CPU screen has bottom-up RGBA rows. Screen snapshots are copied
 top-down for the video encoder; raw RGBA input is already top-down.
@@ -20,7 +18,6 @@ import socket
 import select
 import os
 import stat
-import struct
 import threading
 import time
 from pathlib import Path
@@ -29,24 +26,23 @@ from typing import Callable, Protocol
 try:
     from comma.media_contract import (
         MAX_IPC_PAYLOAD, CapturedFrame, ClockDomain,
-        decode_ipc_message, encode_ipc_message,
+        IPC_HEADER_SIZE, decode_ipc_message, encode_ipc_header,
     )
 except ModuleNotFoundError:  # Installed beside the renderer hook on AGNOS.
     try:
         from .zoompilot_media_contract import (
             MAX_IPC_PAYLOAD, CapturedFrame, ClockDomain,
-            decode_ipc_message, encode_ipc_message,
+            IPC_HEADER_SIZE, decode_ipc_message, encode_ipc_header,
         )
     except ImportError:
         from zoompilot_media_contract import (
             MAX_IPC_PAYLOAD, CapturedFrame, ClockDomain,
-            decode_ipc_message, encode_ipc_message,
+            IPC_HEADER_SIZE, decode_ipc_message, encode_ipc_header,
         )
 
 
-_IPC_HEADER = struct.Struct("!4sBBBBBBQQIII")
-_IPC_SIZE_OFFSET = 34
 _RGBA_CHANNELS = 4
+_CAPTURE_PERIOD_NS = 50_000_000
 
 
 @dataclass(frozen=True)
@@ -61,7 +57,7 @@ class UiSourceStats:
 
 
 class _FrameMailbox:
-    """One-slot latest-frame mailbox; producer and consumer never wait on its lock."""
+    """One-slot mailbox with nonblocking publication and consumption."""
 
     def __init__(self, *, max_age_ns: int, clock_ns: Callable[[], int],
                  initially_active: bool = True) -> None:
@@ -70,6 +66,7 @@ class _FrameMailbox:
         self._max_age_ns = max_age_ns
         self._clock_ns = clock_ns
         self._lock = threading.Lock()
+        self._available = threading.Condition(self._lock)
         self._latest: CapturedFrame | None = None
         self._active = initially_active
         self._sequence = 0
@@ -98,9 +95,18 @@ class _FrameMailbox:
                 self._rejected += 1
                 return False
             captured_at_ns = self._clock_ns()
-            # raylib_nb.cpu.screen() exposes bottom-up rows. The reversed
-            # ndarray is a view; tobytes makes the single owned, top-down copy.
-            pixels = screen[::-1].tobytes(order="C")
+            # raylib_nb.cpu.screen() exposes bottom-up RGBA rows. Reverse
+            # whole rows so that the single owned copy can use a memcpy per
+            # row rather than iterating through each channel in a strided view.
+            try:
+                view = memoryview(screen)
+            except TypeError:
+                view = None
+            if view is not None and view.c_contiguous:
+                rows = view.cast("B").cast("B", shape=(height, width * _RGBA_CHANNELS))
+                pixels = rows[::-1].tobytes()
+            else:
+                pixels = screen[::-1].tobytes(order="C")
             if not isinstance(pixels, bytes) or len(pixels) != byte_count:
                 self._rejected += 1
                 return False
@@ -158,6 +164,7 @@ class _FrameMailbox:
                 self._overwritten += 1
             self._latest = frame
             self._offered += 1
+            self._available.notify()
             return True
         finally:
             self._lock.release()
@@ -182,6 +189,12 @@ class _FrameMailbox:
         finally:
             self._lock.release()
 
+    def wait_for_frame(self, stop: threading.Event, timeout: float) -> None:
+        """Wake the IPC worker on publication. Time out only to check the peer."""
+        with self._available:
+            if self._latest is None and not stop.is_set():
+                self._available.wait(timeout)
+
     def mark_sent(self) -> None:
         self._sent += 1
 
@@ -197,6 +210,7 @@ class _FrameMailbox:
             if self._active != active:
                 self._latest = None
             self._active = active
+            self._available.notify()
 
     def stats(self) -> UiSourceStats:
         if not self._lock.acquire(blocking=False):
@@ -233,6 +247,7 @@ class UnixFrameSink:
         self.path = path
         self.timeout_seconds = timeout_seconds
         self._socket = sock
+        self._poller = None
 
     def connect(self) -> None:
         if self._socket is not None:
@@ -264,17 +279,23 @@ class UnixFrameSink:
         if self._socket is None:
             self.connect()
         assert self._socket is not None
-        self._socket.sendall(encode_ipc_message(frame))
+        # One worker owns this stream. A failed write closes it, so a partial
+        # frame can never be spliced into the following record.
+        self._socket.sendall(encode_ipc_header(frame))
+        self._socket.sendall(frame.payload)
 
     def connection_alive(self) -> bool:
         connection = self._socket
         if connection is None:
             return False
-        readable, _, exceptional = select.select([connection], [], [connection], 0)
-        if exceptional:
-            return False
-        if not readable:
+        if self._poller is None:
+            self._poller = select.poll()
+            self._poller.register(connection, select.POLLIN | select.POLLPRI)
+        ready = self._poller.poll(0)
+        if not ready:
             return True
+        if ready[0][1] & (select.POLLERR | select.POLLHUP | select.POLLNVAL | select.POLLPRI):
+            return False
         try:
             data = connection.recv(1, socket.MSG_PEEK | socket.MSG_DONTWAIT)
         except (BlockingIOError, InterruptedError):
@@ -285,28 +306,37 @@ class UnixFrameSink:
 
     def close(self) -> None:
         connection, self._socket = self._socket, None
+        self._poller = None
         if connection is not None:
             connection.close()
 
 
 def _recv_exact(sock: socket.socket, size: int) -> bytes:
-    chunks = bytearray()
-    while len(chunks) < size:
-        part = sock.recv(size - len(chunks))
-        if not part:
+    first = sock.recv(size)
+    if len(first) == size:
+        return first
+    if not first:
+        raise EOFError("truncated UI IPC record")
+    chunks = bytearray(size)
+    remaining = memoryview(chunks)
+    remaining[:len(first)] = first
+    remaining = remaining[len(first):]
+    del first
+    while remaining:
+        received = sock.recv_into(remaining)
+        if not received:
             raise EOFError("truncated UI IPC record")
-        chunks.extend(part)
+        remaining = remaining[received:]
     return bytes(chunks)
 
 
 def receive_ui_frame(sock: socket.socket) -> CapturedFrame:
     """Read one typed record on a worker and reject non-UI or malformed data."""
-    header = _recv_exact(sock, _IPC_HEADER.size)
-    payload_size = struct.unpack_from("!I", header, _IPC_SIZE_OFFSET)[0]
+    header = _recv_exact(sock, IPC_HEADER_SIZE)
+    payload_size = int.from_bytes(header[-4:], "big")
     if payload_size < 1 or payload_size > MAX_IPC_PAYLOAD:
         raise ValueError("invalid UI IPC payload length")
-    record = header + _recv_exact(sock, payload_size)
-    decoded = decode_ipc_message(record)
+    decoded = decode_ipc_message(header, payload=_recv_exact(sock, payload_size))
     if not isinstance(decoded, CapturedFrame) or decoded.feed_id != "ui":
         raise ValueError("UI IPC record must contain a ui captured frame")
     if len(decoded.payload) != decoded.width * decoded.height * _RGBA_CHANNELS:
@@ -334,7 +364,8 @@ class UnixFrameReceiver:
         self.socket_timeout = socket_timeout
         self.max_frame_age_ns = max_frame_age_ns
         self.clock_ns = clock_ns
-        self._server: socket.socket | None = None
+        self._cancel: socket.socket | None = None
+        self._peer: socket.socket | None = None
         self._thread: threading.Thread | None = None
         self._stop = threading.Event()
         self._lock = threading.Lock()
@@ -344,6 +375,8 @@ class UnixFrameReceiver:
 
     def start(self) -> None:
         if self._thread is not None and self._thread.is_alive():
+            if self._stop.is_set():
+                raise RuntimeError("previous UI receiver is still stopping")
             return
         parent = self.path.parent
         parent_info = parent.stat()
@@ -357,7 +390,7 @@ class UnixFrameReceiver:
         else:
             raise FileExistsError("refusing to replace an existing AF_UNIX path")
         server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        server.settimeout(self.socket_timeout)
+        server.setblocking(False)
         try:
             server.bind(str(self.path))
             info = self.path.lstat()
@@ -368,38 +401,62 @@ class UnixFrameReceiver:
                     or stat.S_IMODE(info.st_mode) != 0o600):
                 raise PermissionError("AF_UNIX socket ownership or mode validation failed")
             server.listen(1)
+            wake, cancel = socket.socketpair()
         except BaseException:
             server.close()
             self._unlink_owned_path()
             raise
-        self._server = server
+        self._cancel = cancel
         self._stop.clear()
-        self._thread = threading.Thread(target=self._serve, name="comma-ui-ipc-receiver", daemon=True)
-        self._thread.start()
+        self._thread = threading.Thread(target=self._serve, args=(server, wake),
+                                        name="comma-ui-ipc-receiver", daemon=True)
+        try:
+            self._thread.start()
+        except BaseException:
+            self._thread = self._cancel = None
+            cancel.close()
+            wake.close()
+            server.close()
+            self._unlink_owned_path()
+            raise
 
-    def _serve(self) -> None:
-        server = self._server
-        if server is None:
-            return
-        while not self._stop.is_set():
-            try:
-                connection, _ = server.accept()
-            except socket.timeout:
-                continue
-            except OSError:
-                break
-            with connection:
-                connection.settimeout(self.socket_timeout)
-                while not self._stop.is_set():
+    def _serve(self, server: socket.socket, wake: socket.socket) -> None:
+        # Closing a listening socket in another thread need not wake accept().
+        # Wait on a private cancellation endpoint as well, without idle polling.
+        with server, wake:
+            poller = select.poll()
+            poller.register(server, select.POLLIN)
+            poller.register(wake, select.POLLIN)
+            while not self._stop.is_set():
+                try:
+                    if any(fd == wake.fileno() for fd, _ in poller.poll()):
+                        return
+                    connection, _ = server.accept()
+                except BlockingIOError:
+                    continue
+                except OSError:
+                    return
+                with connection:
+                    connection.settimeout(self.socket_timeout)
+                    with self._lock:
+                        if self._stop.is_set():
+                            return
+                        self._peer = connection
                     try:
-                        frame = receive_ui_frame(connection)
+                        while not self._stop.is_set():
+                            frame = receive_ui_frame(connection)
+                            with self._lock:
+                                if self._stop.is_set():
+                                    return
+                                self._latest = frame
+                                self._error = None
                     except (EOFError, OSError, ValueError) as exc:
                         with self._lock:
-                            self._error = type(exc).__name__
-                        break
-                    with self._lock:
-                        self._latest = frame
-                        self._error = None
+                            if not self._stop.is_set():
+                                self._error = type(exc).__name__
+                    finally:
+                        with self._lock:
+                            self._peer = None
 
     def get_latest(self) -> CapturedFrame | None:
         with self._lock:
@@ -418,15 +475,22 @@ class UnixFrameReceiver:
 
     def close(self) -> None:
         self._stop.set()
-        server, self._server = self._server, None
-        if server is not None:
-            server.close()
-        thread, self._thread = self._thread, None
-        if thread is not None and thread is not threading.current_thread():
-            thread.join(timeout=max(1.0, self.socket_timeout * 4))
-        self._unlink_owned_path()
+        cancel, self._cancel = self._cancel, None
+        if cancel is not None:
+            cancel.close()
         with self._lock:
             self._latest = None
+            if self._peer is not None:
+                try:
+                    self._peer.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass  # Peer already gone.
+        thread = self._thread
+        if thread is not None and thread is not threading.current_thread():
+            thread.join(timeout=1.0)
+            if not thread.is_alive():
+                self._thread = None
+        self._unlink_owned_path()
 
     def _unlink_owned_path(self) -> None:
         identity, self._created_identity = self._created_identity, None
@@ -445,7 +509,7 @@ class UiFrameIpcWorker:
     """Reconnectable background sender; failed frames are dropped, never replayed stale."""
 
     def __init__(self, mailbox: _FrameMailbox, sink_factory: Callable[[], FrameSink], *,
-                 retry_seconds: float = 0.1, idle_wait_seconds: float = 0.01,
+                 retry_seconds: float = 0.1, idle_wait_seconds: float = _CAPTURE_PERIOD_NS / 1e9,
                  on_connection_state: Callable[[bool], None] | None = None) -> None:
         if retry_seconds <= 0 or idle_wait_seconds <= 0:
             raise ValueError("worker wait intervals must be positive")
@@ -466,6 +530,8 @@ class UiFrameIpcWorker:
                 if sink is None:
                     try:
                         sink = self.sink_factory()
+                        if stop.is_set():
+                            break
                         self._connection_state(True)
                     except OSError:
                         stop.wait(self.retry_seconds)
@@ -481,7 +547,7 @@ class UiFrameIpcWorker:
                             sink = None
                         stop.wait(self.retry_seconds)
                         continue
-                    stop.wait(self.idle_wait_seconds)
+                    self.mailbox.wait_for_frame(stop, self.idle_wait_seconds)
                     continue
                 try:
                     sink.send_frame(frame)
@@ -558,7 +624,9 @@ class UiFrameSourceAdapter:
         """Request worker shutdown without waiting on a socket operation."""
         self._stop.set()
         self._set_connection_state(False)
-        thread, self._thread = self._thread, None
+        # Retain the worker until it exits. A bounded join may return while
+        # the socket is still blocked; start() must not clear its stop event.
+        thread = self._thread
         if thread is not None and thread is not threading.current_thread():
             thread.join(timeout=max(0.0, timeout))
 
@@ -579,7 +647,7 @@ class UiFrameSourceAdapter:
 class _CaptureCadence:
     """Non-drifting 20 FPS gate that skips elapsed slots without sleeping."""
 
-    PERIOD_NS = 50_000_000
+    PERIOD_NS = _CAPTURE_PERIOD_NS
 
     def __init__(self, clock_ns: Callable[[], int]) -> None:
         self._clock_ns = clock_ns
