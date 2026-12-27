@@ -34,7 +34,8 @@ type localFrameEvent struct {
 }
 
 type localPerformance struct {
-	mu      sync.Mutex
+	mu      sync.RWMutex
+	next    atomic.Uint64
 	closed  atomic.Bool
 	dropped atomic.Uint64
 	origin  time.Time
@@ -54,7 +55,7 @@ func openLocalPerformance(path string) (*localPerformance, error) {
 	if err != nil {
 		return nil, errors.New("cannot reserve the local performance log")
 	}
-	return &localPerformance{file: file, origin: time.Now(), events: make([]localFrameEvent, 0, localFrameLimit)}, nil
+	return &localPerformance{file: file, origin: time.Now(), events: make([]localFrameEvent, localFrameLimit)}, nil
 }
 
 func (p *localPerformance) observe(e webrtcmirror.SourceEnvelope) {
@@ -70,23 +71,26 @@ func (p *localPerformance) observe(e webrtcmirror.SourceEnvelope) {
 		return
 	}
 	observed := time.Since(p.origin).Nanoseconds()
-	if !p.mu.TryLock() {
+	// Each lane reserves its own slot. Only the final flush needs exclusive
+	// access, and media never waits for it or another lane to finish.
+	if !p.mu.TryRLock() {
 		p.dropped.Add(1)
 		return
 	}
-	defer p.mu.Unlock()
+	defer p.mu.RUnlock()
 	if p.closed.Load() {
 		return
 	}
-	if len(p.events) == localFrameLimit {
+	slot := p.next.Add(1) - 1
+	if slot >= localFrameLimit {
 		p.dropped.Add(1)
 		return
 	}
-	p.events = append(p.events, localFrameEvent{
+	p.events[slot] = localFrameEvent{
 		Stage: "bridge_cmip_received", Feed: e.Feed, Profile: e.Profile, Epoch: e.Epoch,
 		Sequence: e.Sequence, CapturedNS: e.CapturedNS, SourceClock: e.Clock,
 		ObservedNS: observed, ObservedClock: "bridge.process_elapsed_ns",
-	})
+	}
 }
 
 func (p *localPerformance) flush() (err error) {
@@ -95,7 +99,7 @@ func (p *localPerformance) flush() (err error) {
 	}
 	defer func() { err = errors.Join(err, p.file.Close()) }()
 	p.mu.Lock()
-	events := p.events
+	events := p.events[:min(p.next.Load(), localFrameLimit)]
 	p.events = nil
 	p.mu.Unlock()
 	writer := bufio.NewWriter(p.file)

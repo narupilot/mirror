@@ -394,6 +394,33 @@ func TestMICIIngressRateAndFreshnessAreIndependentPerFeedProfile(t *testing.T) {
 	}
 }
 
+func TestMICIIngressBoundsWindowAndRestartsSamplingWithEncoder(t *testing.T) {
+	state := &readinessState{}
+	now := time.Unix(100, 0)
+	event := webrtcmirror.SourceEnvelope{Feed: "ui", Profile: webrtcmirror.Primary, Kind: "p", Epoch: "one"}
+	for i := 0; i < 2*miciIngressSamples+7; i++ {
+		now = now.Add(50 * time.Millisecond)
+		state.recordEnvelopeAt(event, now)
+	}
+	row := state.miciSnapshotAt(now).feedIngress[0]
+	if row.PrimaryIngressFPS == nil || *row.PrimaryIngressFPS != 20 {
+		t.Fatalf("bad steady rate after history wrapped: %+v", row)
+	}
+	event.Kind, event.Epoch = "idr", "two"
+	now = now.Add(50 * time.Millisecond)
+	state.recordEnvelopeAt(event, now)
+	row = state.miciSnapshotAt(now).feedIngress[0]
+	if row.PrimaryIngressFPS != nil || row.PrimaryFrameAgeMS == nil || *row.PrimaryFrameAgeMS != 0 {
+		t.Fatal("a new encoder's first frame inherited an earlier generation's FPS")
+	}
+	now = now.Add(100 * time.Millisecond)
+	state.recordEnvelopeAt(event, now)
+	row = state.miciSnapshotAt(now).feedIngress[0]
+	if row.PrimaryIngressFPS == nil || *row.PrimaryIngressFPS != 10 {
+		t.Fatal("new generation did not establish its own rate")
+	}
+}
+
 func TestMICIStatusSerializesObservedPerFeedIngressThroughExistingStatusAPI(t *testing.T) {
 	state := &readinessState{ready: true, publisherConnected: true}
 	now := time.Now()

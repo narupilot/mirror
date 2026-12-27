@@ -59,6 +59,10 @@ type AccessUnit struct {
 	Keyframe    bool   // metadata hint; IDR is independently parsed
 	DriverGrant DriverGrant
 	queuedAt    time.Time
+	// Prepared once by Publish and shared read-only across subscriber queues.
+	// Each peer still owns its packetizer, RTP timeline and authorization.
+	annexB      []byte
+	sourceLevel byte
 }
 
 type requestFeed struct {
@@ -225,7 +229,8 @@ func (b *Broker) Publish(unit AccessUnit) error {
 	if err != nil || !containsType(config, 7) || !containsType(config, 8) {
 		return errors.New("codec config must contain SPS and PPS")
 	}
-	if !matchesSupportedH264Profile(config) {
+	unit.sourceLevel = validatedH264Level(config)
+	if unit.sourceLevel == 0 {
 		return errors.New("H.264 SPS is outside the supported Constrained Baseline levels")
 	}
 	frames, err := parseNALs(unit.Payload)
@@ -236,8 +241,11 @@ func (b *Broker) Publish(unit AccessUnit) error {
 	if unit.Keyframe != idr {
 		return errors.New("H.264 keyframe metadata does not match IDR NAL")
 	}
-	unit.Config = append([]byte(nil), unit.Config...)
-	unit.Payload = append([]byte(nil), unit.Payload...)
+	// Normalize and own the bytes once, including length-prefixed producers.
+	// Bound the config slice so append can never overwrite picture data.
+	owned, split := joinAnnexB(config, frames)
+	unit.annexB = owned
+	unit.Config, unit.Payload = owned[:split:split], owned[split:]
 	unit.queuedAt = time.Now()
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -251,20 +259,12 @@ func (b *Broker) Publish(unit AccessUnit) error {
 		// The previous encoder can still publish while a smaller decoder's
 		// demand reaches the dispatcher. Wait for a compatible IDR without
 		// aborting this subscription or interrupting capable viewers.
-		if sub.level31Only && !matchesH264SourceWithinLevel(config, negotiatedH264ProfileLevelID) {
+		if sub.level31Only && unit.sourceLevel != negotiatedH264ProfileLevelID[2] {
 			sub.resetDecoder()
 			continue
 		}
 		if sub.feed == "driver" && unit.DriverGrant != sub.grant {
-			sub.decodable = false
-			for {
-				select {
-				case <-sub.queue:
-				default:
-					goto purged
-				}
-			}
-		purged:
+			sub.resetDecoder()
 			continue
 		}
 		if sub.pendingEpoch != "" && unit.SourceEpoch != sub.pendingEpoch {
@@ -302,26 +302,17 @@ func (b *Broker) Publish(unit AccessUnit) error {
 			sub.lastCapturedNS = unit.Timestamp
 		}
 		sub.pendingEpoch = ""
-		copyUnit := unit
 		select {
-		case sub.queue <- copyUnit:
+		case sub.queue <- unit:
 		default:
-			sub.decodable = false
-			for {
-				select {
-				case <-sub.queue:
-				default:
-					goto drained
-				}
-			}
-		drained:
+			sub.resetDecoder()
 			// Require the next independently decodable access unit.
 			if !idr {
 				continue
 			}
 			sub.decodable = true
 			select {
-			case sub.queue <- copyUnit:
+			case sub.queue <- unit:
 			default:
 			}
 		}
@@ -1412,8 +1403,7 @@ func (p *peerSession) sendAccessUnit(feed *peerFeed, unit AccessUnit, duration t
 	if level == ([3]byte{}) {
 		level = negotiatedH264ProfileLevelID
 	}
-	nals, err := parseNALs(unit.Config)
-	if err != nil || !matchesH264SourceWithinLevel(nals, level) {
+	if !unit.matchesLevel(level) {
 		return errors.New("access unit SPS does not match this feed's negotiated H.264 level")
 	}
 	writeActive := func() error {
@@ -1483,14 +1473,40 @@ func (f *peerFeed) writeUnit(unit AccessUnit, duration time.Duration) error {
 }
 
 func toAnnexB(unit AccessUnit) []byte {
+	if unit.annexB != nil {
+		return unit.annexB
+	}
 	config, _ := parseNALs(unit.Config)
 	frame, _ := parseNALs(unit.Payload)
-	var out []byte
-	for _, nal := range append(config, frame...) {
-		out = append(out, 0, 0, 0, 1)
-		out = append(out, nal...)
+	data, _ := joinAnnexB(config, frame)
+	return data
+}
+
+func (unit AccessUnit) matchesLevel(level [3]byte) bool {
+	if unit.annexB != nil {
+		return levelFitsReceiver(unit.sourceLevel, level)
 	}
-	return out
+	nals, err := parseNALs(unit.Config)
+	return err == nil && matchesH264SourceWithinLevel(nals, level)
+}
+
+func joinAnnexB(config, frame [][]byte) ([]byte, int) {
+	split := 0
+	for _, nal := range config {
+		split += 4 + len(nal)
+	}
+	size := split
+	for _, nal := range frame {
+		size += 4 + len(nal)
+	}
+	out := make([]byte, 0, size)
+	for _, group := range [][][]byte{config, frame} {
+		for _, nal := range group {
+			out = append(out, 0, 0, 0, 1)
+			out = append(out, nal...)
+		}
+	}
+	return out, split
 }
 
 func (p *peerSession) revokeDriver(token DriverGrant) {

@@ -80,13 +80,20 @@ func ReadSourceEnvelope(r io.Reader) (SourceEnvelope, error) {
 	if !utf8Valid(epoch) {
 		return out, errors.New("invalid source epoch encoding")
 	}
+	// data is freshly allocated for this record and is never reused. Bound
+	// each slice's capacity so appending to Config cannot overwrite Payload.
+	configEnd := int(epochLen) + int(configLen)
 	out = SourceEnvelope{
 		Feed: canonicalFeedIDs[feedID], Profile: []Profile{Primary, Secondary}[profile],
 		Kind:  []string{"config", "idr", "p", "discontinuity"}[kind],
 		Clock: []SourceClock{ClockMonotonic, ClockBoottime}[clock], Epoch: epoch,
 		Sequence: sequence, CapturedNS: captured, DriverGrantEpoch: grantEpoch,
-		Config:  append([]byte(nil), data[int(epochLen):int(epochLen)+int(configLen)]...),
-		Payload: append([]byte(nil), data[int(epochLen)+int(configLen):]...),
+	}
+	if configLen != 0 {
+		out.Config = data[int(epochLen):configEnd:configEnd]
+	}
+	if payloadLen != 0 {
+		out.Payload = data[configEnd:len(data):len(data)]
 	}
 	if err := out.validate(); err != nil {
 		return SourceEnvelope{}, err

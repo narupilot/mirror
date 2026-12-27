@@ -1477,3 +1477,124 @@ func TestLoopbackHandlerAndListenerRejectExternalBind(t *testing.T) {
 		t.Fatal("external bind accepted")
 	}
 }
+
+func BenchmarkPublishFanoutAnnexB(b *testing.B) {
+	for _, viewers := range []int{1, 8} {
+		b.Run(strconv.Itoa(viewers), func(b *testing.B) {
+			broker := NewBroker()
+			subs := make([]*Subscription, viewers)
+			for i := range subs {
+				var err error
+				subs[i], err = broker.Subscribe("ui", Primary)
+				if err != nil {
+					b.Fatal(err)
+				}
+			}
+			defer broker.Close()
+			unit := testIDR()
+			unit.Payload = append([]byte{0, 0, 0, 1, 0x65}, bytes.Repeat([]byte{0x55}, 64<<10)...)
+			peer := &peerSession{}
+			feed := &peerFeed{request: requestFeed{ID: "ui", Profile: Primary}, write: func(sample media.Sample) error {
+				if len(sample.Data) == 0 {
+					b.Fatal("empty frame")
+				}
+				return nil
+			}}
+			b.ReportAllocs()
+			b.SetBytes(int64(len(unit.Payload)))
+			b.ResetTimer()
+			for n := 0; n < b.N; n++ {
+				if err := broker.Publish(unit); err != nil {
+					b.Fatal(err)
+				}
+				for _, sub := range subs {
+					frame := <-sub.queue
+					feed.sub = sub
+					if err := peer.sendAccessUnit(feed, frame, time.Second/20); err != nil {
+						b.Fatal(err)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestPublishedAccessUnitIsOwnedAndSharedAcrossViewers(t *testing.T) {
+	b := NewBroker()
+	defer b.Close()
+	first, err := b.Subscribe("ui", Primary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := b.Subscribe("ui", Primary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unit := testIDR()
+	want := append([]byte(nil), toAnnexB(unit)...)
+	if err := b.Publish(unit); err != nil {
+		t.Fatal(err)
+	}
+	unit.Config[4] ^= 0xff
+	unit.Payload[4] ^= 0xff
+	a, c := <-first.queue, <-second.queue
+	if len(a.annexB) == 0 || len(c.annexB) == 0 || &a.annexB[0] != &c.annexB[0] {
+		t.Fatal("viewers did not share the immutable prepared access unit")
+	}
+	if !bytes.Equal(toAnnexB(a), want) || !bytes.Equal(toAnnexB(c), want) {
+		t.Fatal("producer mutation changed queued media")
+	}
+	if !a.matchesLevel(negotiatedH264ProfileLevelID) || !a.matchesLevel(h264ConstrainedBaselineLevel32) {
+		t.Fatal("validated level compatibility lost")
+	}
+}
+
+func TestPreparedLengthPrefixedAccessUnit(t *testing.T) {
+	length := func(nals ...[]byte) []byte {
+		var out []byte
+		for _, nal := range nals {
+			var size [4]byte
+			binary.BigEndian.PutUint32(size[:], uint32(len(nal)))
+			out = append(out, size[:]...)
+			out = append(out, nal...)
+		}
+		return out
+	}
+	unit := testIDR()
+	unit.Config = length([]byte{0x67, 0x42, 0xe0, 0x20}, []byte{0x68, 0xce})
+	unit.Payload = length([]byte{0x65, 0x88})
+	want := toAnnexB(unit)
+	b := NewBroker()
+	defer b.Close()
+	sub, err := b.Subscribe("ui", Primary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Publish(unit); err != nil {
+		t.Fatal(err)
+	}
+	got := <-sub.queue
+	if !bytes.Equal(toAnnexB(got), want) || got.matchesLevel(negotiatedH264ProfileLevelID) ||
+		!got.matchesLevel(h264ConstrainedBaselineLevel32) {
+		t.Fatal("length-prefixed normalization or level validation changed")
+	}
+}
+
+func TestPreparedAnnexBPreservesCanonicalNALs(t *testing.T) {
+	unit := testIDR()
+	// Three-byte prefixes and trailing_zero_8bits must not become RTP data.
+	unit.Payload = []byte{0, 0, 1, 0x65, 0x88, 0x84, 0, 0}
+	want := toAnnexB(unit)
+	b := NewBroker()
+	defer b.Close()
+	sub, err := b.Subscribe("ui", Primary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Publish(unit); err != nil {
+		t.Fatal(err)
+	}
+	if got := toAnnexB(<-sub.queue); !bytes.Equal(got, want) {
+		t.Fatalf("normalized NALs differ: got %x want %x", got, want)
+	}
+}

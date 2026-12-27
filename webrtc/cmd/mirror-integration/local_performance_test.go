@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	webrtcmirror "github.com/dltkddnr04/5w-comma-mirror/webrtc"
@@ -34,12 +35,27 @@ func TestLocalPerformanceIsPrivateBoundedAndMetadataOnly(t *testing.T) {
 	bad.Feed = "driver"
 	trace.observe(bad)
 	trace.mu.Lock()
-	trace.observe(e) // Contention rejects an event without blocking media.
+	trace.observe(e) // Flush contention must not block media.
 	trace.mu.Unlock()
-	for index := 0; index <= localFrameLimit; index++ {
-		e.Sequence = uint64(index)
-		trace.observe(e)
+	trace.observe(e)
+	// Independent publisher lanes can complete simultaneously.
+	var lanes sync.WaitGroup
+	for start := 1; start <= 4; start++ {
+		lanes.Add(1)
+		go func(index int) {
+			defer lanes.Done()
+			event := e
+			for ; index < localFrameLimit; index += 4 {
+				event.Sequence = uint64(index)
+				trace.observe(event)
+			}
+		}(start)
 	}
+	lanes.Wait()
+	if trace.dropped.Load() != 3 {
+		t.Fatal("simultaneous feeds lost observations before reaching the limit")
+	}
+	trace.observe(e) // Over the bound.
 	if err := trace.flush(); err != nil {
 		t.Fatal(err)
 	}
