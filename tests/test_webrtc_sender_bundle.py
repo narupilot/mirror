@@ -76,7 +76,17 @@ class WebRTCSenderBundleTests(unittest.TestCase):
                         destination.write_bytes(source.read())
                         destination.chmod(member.mode & 0o777)
             bundle = unpacked / "comma-mirror-webrtc-sender"
+            # A standalone check must not depend on CI's bytecode setting
+            # or mutate the exact inventory before the next verification.
+            checked = subprocess.run([
+                sys.executable, "-I", str(bundle / "scripts/verify_webrtc_sender_bundle.py"),
+                "--root", str(bundle), "--expected-manifest-sha256", manifest_sha,
+            ], cwd=base, capture_output=True, text=True, timeout=20)
+            self.assertEqual(checked.returncode, 0, checked.stderr)
+            self.assertFalse((bundle / "scripts/__pycache__").exists())
+            import_paths = list(sys.path)
             self.assertEqual(verifier.verify(bundle, manifest_sha)["source_sha"], source_sha)
+            self.assertEqual(sys.path, import_paths)
             self.assertEqual((bundle / "install.sh").stat().st_mode & 0o777, 0o755)
 
             verified = subprocess.run(
