@@ -33,6 +33,8 @@ class Element {
     this.parentElement = null;
   }
   setAttribute(key, value) { this.attributes[key] = value; }
+  set textContent(value) { this.textWrites = (this.textWrites || 0) + 1; this.text = value; }
+  get textContent() { return this.text; }
   addEventListener(event, cb) { this.listeners[event] = cb; }
   click() { this.listeners.click?.(); }
   requestVideoFrameCallback(cb) { this.nextFrame = cb; return 1; }
@@ -97,6 +99,7 @@ const offers = [];
 const pairings = [];
 const timers = new Map();
 let timerID = 0;
+let now = 0;
 const document = {
   hidden: false,
   getElementById: id => elements[id],
@@ -108,8 +111,9 @@ const token = value => Buffer.from(value.repeat(32)).toString('base64url');
 const context = createContext({
   document, window: {isSecureContext: true, RTCPeerConnection: Peer, addEventListener() {}},
   RTCPeerConnection: Peer, HTMLVideoElement: Element, AbortController, TextDecoder,
+  performance: {now: () => now},
   MediaStream: class { constructor(tracks) { this.tracks = tracks; } },
-  setTimeout(cb, ms) { timers.set(++timerID, {cb, ms}); return timerID; },
+  setTimeout(cb, ms) { timers.set(++timerID, {cb, ms, due: now + ms}); return timerID; },
   clearTimeout(id) { timers.delete(id); },
   async fetch(url, options) {
     assert.equal(options.mode, 'cors');
@@ -163,8 +167,22 @@ const cell = feed => [...elements.stage.children, ...elements.tiles.children]
   .find(el => el.children[0].dataset.feed === feed);
 const video = feed => cell(feed).children[0];
 const tick = ms => {
+  now += ms;
   const due = [...timers].filter(([, timer]) => timer.ms === ms);
   for (const [id, timer] of due) { timers.delete(id); timer.cb(); }
+};
+const advance = ms => {
+  const end = now + ms;
+  for (;;) {
+    const next = [...timers].filter(([, timer]) => timer.due <= end)
+      .sort((a, b) => a[1].due - b[1].due)[0];
+    if (!next) break;
+    const [id, timer] = next;
+    now = Math.max(now, timer.due);
+    timers.delete(id);
+    timer.cb();
+  }
+  now = end;
 };
 
 assert.equal(peers.length, 0);
@@ -190,6 +208,20 @@ assert.match(elements.status.textContent, /Playback paused/);
 video('ui').blockPlayback = false;
 cell('ui').children[2].click();
 assert.equal(video('ui').playCalls, 2);
+video('ui').nextFrame();
+assert(cell('ui').classList.contains('live'));
+// Steady video must not churn status DOM or replace a timer on every frame.
+const initialStatusWrites = cell('ui').children[1].textWrites;
+const initialTimerID = timerID;
+for (let i = 0; i < 20; i++) { advance(50); video('ui').nextFrame(); }
+assert.equal(cell('ui').children[1].textWrites, initialStatusWrites);
+assert.equal(timerID, initialTimerID);
+// The watchdog must account for frames received after its initial deadline.
+advance(600);
+assert(cell('ui').classList.contains('live'));
+advance(1000);
+assert(!cell('ui').classList.contains('live'));
+assert.match(elements.status.textContent, /waiting for fresh frames/);
 video('ui').nextFrame();
 assert(cell('ui').classList.contains('live'));
 const permittedUIMedia = video('ui').srcObject;
@@ -404,6 +436,29 @@ assert.equal(pairings.length, pairedBeforeRetry);
 assert.deepEqual(offers.at(-1), {id: 'ui', profile: 'primary'});
 peers.at(-1).frame(video('ui'));
 assert(cell('ui').classList.contains('live'));
+// A previously live public feed can stop delivering frames while ICE stays
+// connected. Give it time to recover in place, then renew only that feed.
+elements.previews.checked = true;
+elements.previews.listeners.change();
+await settle();
+const stableUI = peerFor('ui');
+const stalled = peerFor('wide');
+stalled.frame(video('wide'));
+const staleCallback = video('wide').nextFrame;
+const offerCount = offers.length;
+for (let second = 0; second < 10; second++) {
+  advance(1000);
+  video('ui').nextFrame();
+}
+await settle();
+assert.equal(stalled.connectionState, 'closed');
+assert.equal(peerFor('ui'), stableUI);
+assert.deepEqual(offers.slice(offerCount), [{id: 'wide', profile: 'secondary'}]);
+assert.equal(pairings.length, pairedBeforeRetry);
+staleCallback();
+assert(!cell('wide').classList.contains('live'));
+peerFor('wide').frame(video('wide'));
+assert(cell('wide').classList.contains('live'));
 elements.disconnect.click();
 assert(peers.every(peer => peer.connectionState === 'closed'));
 assert.equal(timers.size, 0);

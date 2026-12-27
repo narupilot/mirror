@@ -755,9 +755,6 @@ public class ProductViewerActivity extends Activity implements TextureView.Surfa
                 feedPlayback.get(feed).decoderOutputEvent(generation,
                         decodedWidth.get(feed).get(), decodedHeight.get(feed).get(),
                         SystemClock.elapsedRealtime());
-                main.post(() -> {
-                    if (target == current && session == owner[0]) endpointRecovery.onFrame();
-                });
             }
             @Override public void onState(String state, String feed) {
                 FeedPlaybackState playback = feedPlayback.get(feed);
@@ -1148,6 +1145,9 @@ public class ProductViewerActivity extends Activity implements TextureView.Surfa
         if (!feedPlayback.get(feed).textureUpdated(generation, SystemClock.elapsedRealtime())) return;
         recoveryFor(feed).recovered();
         if ("receiving".equals(primaryState) && cover != null && cover.getVisibility() == View.INVISIBLE) return;
+        // Only a fresh presentation for this surface ends address recovery.
+        // Decoder output alone may never reach the visible texture.
+        endpointRecovery.onFrame();
         tileState(feed, "receiving", video, textureView, 0, true);
         if (cover != null) cover.setVisibility(View.INVISIBLE);
         primaryState = "receiving";

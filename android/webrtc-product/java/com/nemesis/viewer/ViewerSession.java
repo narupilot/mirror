@@ -29,16 +29,18 @@ public final class ViewerSession {
     }
     interface Cancel { void cancel(); }
     interface Timer { Cancel after(long milliseconds, Runnable task); }
+    interface Clock { long nowMs(); }
 
     private static final long FRAME_MAX_AGE_MS = 1500;
     private static final long CONNECT_TIMEOUT_MS = 8000;
     private static final long RETRY_BASE_MS = 250;
     private static final long RETRY_MAX_MS = 32000;
     private final Timer timer;
+    private final Clock clock;
     private final PeerFactory peers;
     private final Listener listener;
     private long epoch;
-    private long frameVersion;
+    private long lastFrameMs;
     private int failures;
     private String feed;
     private String state = "idle";
@@ -54,7 +56,12 @@ public final class ViewerSession {
     }
 
     ViewerSession(Timer timer, PeerFactory peers, Listener listener) {
+        this(timer, () -> System.nanoTime() / 1_000_000L, peers, listener);
+    }
+
+    ViewerSession(Timer timer, Clock clock, PeerFactory peers, Listener listener) {
         this.timer = timer;
+        this.clock = clock;
         this.peers = peers;
         this.listener = listener;
     }
@@ -89,7 +96,7 @@ public final class ViewerSession {
         try {
             peer = peers.create(feed);
             pending = timer.after(CONNECT_TIMEOUT_MS,
-                    () -> expire(attempt, 0, "connecting", "reconnecting"));
+                    () -> expireConnecting(attempt));
             peer.start(new Callback() {
                 @Override public void onFrame(byte[] data) { frame(attempt, data); }
                 @Override public void onClosed(Throwable error) { failed(attempt, error); }
@@ -101,19 +108,30 @@ public final class ViewerSession {
 
     private synchronized void frame(long attempt, byte[] data) {
         if (epoch != attempt || peer == null || data == null || data.length == 0) return;
-        cancelTimer();
-        final long version = ++frameVersion;
-        pending = timer.after(FRAME_MAX_AGE_MS,
-                () -> expire(attempt, version, "receiving", "stale"));
+        lastFrameMs = clock.nowMs();
+        if (!"receiving".equals(state)) {
+            cancelTimer();
+            pending = timer.after(FRAME_MAX_AGE_MS, () -> checkFreshness(attempt));
+        }
         failures = 0;
         listener.onFrame(feed, data);
         if (!"receiving".equals(state)) changeState("receiving");
     }
 
-    private synchronized void expire(long attempt, long version, String expected, String reason) {
-        if (epoch == attempt && expected.equals(state) &&
-                ("connecting".equals(expected) || frameVersion == version)) {
-            reconnect(reason);
+    private synchronized void expireConnecting(long attempt) {
+        if (epoch == attempt && "connecting".equals(state)) reconnect("reconnecting");
+    }
+
+    /** Keep one watchdog per attempt instead of cancelling and allocating one per frame. */
+    private synchronized void checkFreshness(long attempt) {
+        if (epoch != attempt || !"receiving".equals(state)) return;
+        pending = null;
+        long age = clock.nowMs() - lastFrameMs;
+        if (age >= FRAME_MAX_AGE_MS) {
+            reconnect("stale");
+        } else {
+            long delay = age <= 0 ? FRAME_MAX_AGE_MS : FRAME_MAX_AGE_MS - age;
+            pending = timer.after(delay, () -> checkFreshness(attempt));
         }
     }
 
