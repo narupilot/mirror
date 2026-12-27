@@ -25,28 +25,38 @@ class AnnexBError(H264StreamError):
     """Malformed or over-sized Annex-B byte sequence."""
 
 
+def _nal_ranges(data: bytes, max_bytes: int):
+    """Yield validated NAL body bounds without copying a picture into Python."""
+    if not isinstance(data, bytes) or not data or len(data) > min(max_bytes, MAX_IPC_PAYLOAD):
+        raise AnnexBError("encoder output is outside the Annex-B byte bound")
+    # Both Annex-B prefixes end in 00 00 01. Extra leading/trailing zero
+    # bytes are padding. Search in C rather than slicing at each byte offset.
+    marker = b"\x00\x00\x01"
+    prefix = data.find(marker)
+    if prefix < 0 or data.count(0, 0, prefix) != prefix:
+        raise AnnexBError("encoder output is not Annex-B H.264")
+    while prefix >= 0:
+        start = prefix + 3
+        prefix = data.find(marker, start)
+        end = prefix if prefix >= 0 else len(data)
+        if (start == end or data[start] & 0x80
+                or (not data[start] and data.count(0, start, end) == end - start)):
+            raise AnnexBError("encoder output contains an invalid NAL unit")
+        yield data[start] & 0x1F, start, end
+
+
+def annex_b_types(data: bytes, *, max_bytes: int = MAX_ANNEX_B_BYTES) -> set[int]:
+    """Validate the entire access unit even after finding a picture NAL."""
+    return {kind for kind, _, _ in _nal_ranges(data, max_bytes)}
+
+
 def parse_annex_b_units(data: bytes) -> list[tuple[int, bytes]]:
     """Parse bounded Annex-B NALs and return canonical four-byte prefixes."""
-    if not isinstance(data, bytes) or not data or len(data) > MAX_ANNEX_B_BYTES:
-        raise AnnexBError("encoder output is outside the Annex-B byte bound")
-    starts: list[tuple[int, int]] = []
-    index = 0
-    while index + 3 <= len(data):
-        if data[index:index + 4] == b"\x00\x00\x00\x01":
-            starts.append((index, 4))
-            index += 4
-        elif data[index:index + 3] == b"\x00\x00\x01":
-            starts.append((index, 3))
-            index += 3
-        else:
-            index += 1
-    if not starts or any(data[:starts[0][0]]):
-        raise AnnexBError("encoder output is not Annex-B H.264")
     units = []
-    for offset, (start, prefix) in enumerate(starts):
-        end = starts[offset + 1][0] if offset + 1 < len(starts) else len(data)
-        nal = data[start + prefix:end].rstrip(b"\x00")
-        if not nal or nal[0] & 0x80:
-            raise AnnexBError("encoder output contains an invalid NAL unit")
-        units.append((nal[0] & 0x1F, b"\x00\x00\x00\x01" + nal))
+    for kind, start, end in _nal_ranges(data, MAX_ANNEX_B_BYTES):
+        if start >= 4 and data[start - 4] == 0:
+            nal = data[start - 4:end]
+        else:
+            nal = b"\x00" + data[start - 3:end]
+        units.append((kind, nal.rstrip(b"\x00")))
     return units

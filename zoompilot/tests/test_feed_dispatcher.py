@@ -90,8 +90,8 @@ class FakePublisher:
     def __init__(self):
         self.records = []
 
-    def publish(self, record):
-        self.records.append(EncodedEnvelope.decode(record))
+    def publish(self, envelope):
+        self.records.append(EncodedEnvelope.decode(envelope.encode()))
         return True
 
 
@@ -197,8 +197,7 @@ class CMIPPublisherTests(unittest.TestCase):
             self.assertTrue(publisher.publish(cmip_record("ui", kind="p", sequence=4)))
             self.assertTrue(publisher.publish(cmip_record("ui", kind="idr", sequence=5)))
             ui_connection.release.set()
-            self.wait_for(lambda: len(ui_connection.sent) == 2
-                          and publisher._streams[("ui", PRIMARY)].decoder_ready,
+            self.wait_for(lambda: len(ui_connection.sent) == 2 and ui_connection.sent[-1].kind == "idr",
                           "resync IDR was not sent and admitted")
             self.assertTrue(publisher.publish(cmip_record("ui", kind="p", sequence=6)))
             self.wait_for(lambda: len(ui_connection.sent) == 3, "P after fresh IDR was not sent")
@@ -223,7 +222,7 @@ class CMIPPublisherTests(unittest.TestCase):
             # A new epoch replaces old pending data and starts at IDR again.
             publisher.publish(cmip_record("ui", kind="p", sequence=2, epoch="epoch-2"))
             publisher.publish(cmip_record("ui", kind="idr", sequence=3, epoch="epoch-2"))
-            self.assertEqual(publisher._streams[("ui", PRIMARY)].pending[2], "idr")
+            self.assertEqual(publisher._streams[("ui", PRIMARY)].pending[1], "idr")
             publisher.reset_stream("ui", PRIMARY)
             self.assertIsNone(publisher._streams[("ui", PRIMARY)].pending)
             self.assertTrue(publisher._streams[("ui", PRIMARY)].awaiting_idr)
@@ -250,6 +249,28 @@ class CMIPPublisherTests(unittest.TestCase):
                 self.assertEqual([frame.kind for frame in connection.sent], ["idr", "idr"])
         finally:
             publisher.close()
+
+    def test_fresh_idr_queued_during_stale_check_keeps_its_reference_chain(self):
+        connection = BlockingSocket()
+        publisher = self.start_publisher(connection)
+        self.addCleanup(publisher.close)
+
+        def fresh(stamp, clock):
+            if stamp == 1:
+                # The next keyframe wins the lock while this older P is checked.
+                publisher.publish(cmip_record(sequence=3))
+                return False
+            return True
+
+        with patch.object(publisher, "_is_fresh", side_effect=fresh):
+            publisher.publish(cmip_record(sequence=1))
+            self.wait_for(lambda: len(connection.sent) == 1, "initial IDR missing")
+            publisher.publish(cmip_record(kind="p", sequence=2, captured_at_ns=1))
+            self.wait_for(lambda: len(connection.sent) == 2, "replacement IDR missing")
+            publisher.publish(cmip_record(kind="p", sequence=4))
+            self.assertEqual(publisher.take_keyframe_requests(), set())
+            self.wait_for(lambda: len(connection.sent) == 3, "unnecessary IDR wait")
+            self.assertEqual([f.sequence for f in connection.sent], [1, 3, 4])
 
     def test_socket_write_failure_isolated_to_one_feed_and_requests_its_idr(self):
         ui_connection = BlockingSocket(fail=True)
@@ -421,6 +442,40 @@ class NativeAdmissionBackoffTests(unittest.TestCase):
             self.assertTrue(self.NativeSession.instances[-1].started)
             self.assertLessEqual(dispatcher.admission_snapshot()["encoder_processes"], 1)
             dispatcher.close()
+
+    def test_secondary_road_reads_only_when_due_but_output_is_drained_each_tick(self):
+        class LatestRoad(FakeCoordinator):
+            reads = 0
+
+            def read(self, lease):
+                self.reads += 1
+                return raw_nv12(lease[0], self.reads)
+
+        coordinator = LatestRoad({})
+        dispatcher = self.make_dispatcher(coordinator)
+        self.addCleanup(dispatcher.close)
+        with (patch("zoompilot.feed_dispatcher.time.monotonic") as clock,
+              patch("zoompilot.feed_dispatcher.NativeV4L2Session", self.NativeSession)):
+            clock.return_value = 100.0
+            dispatcher.reconcile(profile_demand(("wide", "secondary", 1)))
+            dispatcher.dispatch_once()
+            secondary = dispatcher.active["wide"].encoders[SECONDARY]
+            with patch.object(secondary, "read_latest", return_value=None) as drain:
+                for tick in range(1, 100):
+                    clock.return_value = 100.0 + tick / 100
+                    dispatcher.dispatch_once()
+                self.assertEqual(drain.call_count, 99)
+                self.assertEqual(coordinator.reads, 5)
+            # A new primary must bypass the secondary cooldown, share the
+            # same source and read once even when both profiles become due.
+            dispatcher.reconcile(profile_demand(("wide", "primary", 1), ("wide", "secondary", 1)))
+            dispatcher.dispatch_once()
+            self.assertEqual(coordinator.reads, 6)
+            self.assertEqual(dispatcher.active["wide"].encoders[PRIMARY].sample.sequence, 6)
+            clock.return_value = 101.04
+            dispatcher.dispatch_once()
+            self.assertEqual(coordinator.reads, 7)
+            self.assertEqual(secondary.sample.sequence, 7)
 
     def test_available_slot_starts_one_primary_while_other_primary_waits(self):
         class SlowReapSession(self.NativeSession):

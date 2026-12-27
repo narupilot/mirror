@@ -769,17 +769,13 @@ def run_single_synthetic_encoder_session(bundle_manifest_sha256: str, *,
     # A compact color-bar frame has no camera, DM, or vehicle data. It uses the
     # real UI resolution and the fixed primary profile expected by the receiver.
     width, height = 536, 240
-    rgba = bytearray(width * height * 4)
     colors = ((220, 32, 32, 255), (32, 180, 64, 255), (32, 64, 220, 255),
               (220, 180, 32, 255))
     band = width // len(colors)
-    for y in range(height):
-        for x in range(width):
-            offset = (y * width + x) * 4
-            rgba[offset:offset + 4] = bytes(colors[min(x // band, len(colors) - 1)])
+    rgba = b"".join(bytes(color) * band for color in colors) * height
     epoch = "probe-" + uuid.uuid4().hex
     captured_by_sequence = {}
-    cmri_records = []
+    cmri_parts = []
     # Qualcomm may deliver CODECCONFIG on one input and the first IDR on the
     # next. A tiny 20 Hz sequence lets the persistent session reach that IDR
     # without falsely treating a config-only output as a completed proof.
@@ -787,10 +783,10 @@ def run_single_synthetic_encoder_session(bundle_manifest_sha256: str, *,
     for sequence in range(1, 4):
         captured_at_ns = first_capture_ns + (sequence - 1) * 50_000_000
         captured_by_sequence[sequence] = captured_at_ns
-        frame = native._InputFrame(bytes(rgba), "rgba", width, height, width * 4, 0,
-                            sequence, captured_at_ns, epoch)
-        cmri_records.append(native._encode_input(frame, primary))
-    cmri = b"".join(cmri_records)
+        frame = native._InputFrame(rgba, "rgba", width, height, width * 4, 0,
+                                   sequence, captured_at_ns, epoch)
+        cmri_parts.extend(native._encode_input_parts(frame, primary))
+    cmri = b"".join(cmri_parts)
     command = [
         str(helper), "--device", V4L2_DEVICE, "--feed", "ui", "--profile", "primary",
         "--fps", "20", "--format", "rgba", "--width", str(width), "--height", str(height),

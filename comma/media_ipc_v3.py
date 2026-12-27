@@ -57,7 +57,7 @@ class EncodedEnvelope:
         header = HEADER.pack(MAGIC, VERSION, 1, feed, KINDS[self.kind], profile,
                              CLOCKS[self.clock_domain], 0, 0, self.sequence,
                              self.captured_at_ns, len(self.config), len(self.payload), len(epoch))
-        return header + epoch + self.config + self.payload
+        return b"".join((header, epoch, self.config, self.payload))
 
     @classmethod
     def decode(cls, record: bytes) -> "EncodedEnvelope":
