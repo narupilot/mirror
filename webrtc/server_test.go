@@ -1457,7 +1457,7 @@ func TestPeerEstablishmentTimeoutCleansSessionAndCanBeCanceled(t *testing.T) {
 			t.Fatal("a buffered IDR should not force another encode")
 		}
 	})
-	t.Run("overflow during setup requests a fresh IDR", func(t *testing.T) {
+	checkStartupRecovery := func(t *testing.T, overflow bool) {
 		s, p := newSession(t)
 		defer s.Close()
 		sub, err := s.broker.Subscribe("wide", Secondary)
@@ -1467,7 +1467,11 @@ func TestPeerEstablishmentTimeoutCleansSessionAndCanBeCanceled(t *testing.T) {
 		defer sub.Close()
 		unit := testIDRAtLevel("wide", Secondary, 0x1f)
 		unit.SourceEpoch, unit.ClockDomain = "setup", string(ClockMonotonic)
-		for i := 0; i <= QueueCapacity; i++ {
+		count := QueueCapacity
+		if overflow {
+			count++
+		}
+		for i := 0; i < count; i++ {
 			if err = s.broker.Publish(unit); err != nil {
 				t.Fatal(err)
 			}
@@ -1475,14 +1479,23 @@ func TestPeerEstablishmentTimeoutCleansSessionAndCanBeCanceled(t *testing.T) {
 			unit.Timestamp += time.Millisecond
 			unit.Keyframe, unit.Payload = false, annexB([]byte{0x41, 0x88})
 		}
+		if !overflow {
+			// A secondary can go stale without the next frame filling the queue.
+			time.Sleep(maxQueuedFrameAge + time.Millisecond)
+		}
 		p.connectionStateChanged(webrtc.PeerConnectionStateConnected)
 		if !p.waitForTransport(sub) {
 			t.Fatal("connected subscription was discarded")
 		}
 		if got := s.TakeKeyframeRequests(); len(got) != 1 || got[0] != (KeyframeRequest{Feed: "wide", Profile: Secondary}) {
-			t.Fatalf("expected one request for the overflowing feed, got %v", got)
+			t.Fatalf("expected one request for the stalled feed, got %v", got)
 		}
-	})
+		if len(sub.queue) != 0 {
+			t.Fatal("stale startup frames survived transport readiness")
+		}
+	}
+	t.Run("overflow during setup requests a fresh IDR", func(t *testing.T) { checkStartupRecovery(t, true) })
+	t.Run("expired IDR during setup requests a fresh IDR", func(t *testing.T) { checkStartupRecovery(t, false) })
 	t.Run("expires unconnected peer", func(t *testing.T) {
 		s, p := newSession(t)
 		defer s.Close()

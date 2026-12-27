@@ -86,6 +86,7 @@ type Subscription struct {
 	queue          chan AccessUnit
 	done           chan struct{}
 	decodable      bool
+	lastIDRQueued  time.Time
 	sourceEpoch    string
 	sourceClock    string
 	lastCapturedNS time.Duration
@@ -302,6 +303,9 @@ func (b *Broker) Publish(unit AccessUnit) error {
 			sub.lastCapturedNS = unit.Timestamp
 		}
 		sub.pendingEpoch = ""
+		if idr {
+			sub.lastIDRQueued = unit.queuedAt
+		}
 		select {
 		case sub.queue <- unit:
 		default:
@@ -1384,6 +1388,11 @@ func (p *peerSession) waitForTransport(sub *Subscription) bool {
 	// once for a fresh IDR only if that stream has lost its decode boundary.
 	sub.broker.mu.Lock()
 	closed := sub.closed
+	// At 5 fps an IDR can expire before the next frame overflows the
+	// queue. Discard its dependants, but preserve a more recent IDR.
+	if !closed && sub.decodable && time.Since(sub.lastIDRQueued) > maxQueuedFrameAge {
+		sub.resetDecoder()
+	}
 	needsIDR := sub.sourceEpoch != "" && sub.pendingEpoch == "" && !sub.decodable
 	sub.broker.mu.Unlock()
 	if !closed && needsIDR {
