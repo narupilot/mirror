@@ -68,17 +68,21 @@ run_nss() {
     return 1
 }
 
-as_runner chmod 700 "$home"
-for directory in "$home/.pki" "$home/.pki/nssdb" \
-    "$home/.local" "$home/.local/share" "$home/.local/share/pki" "$home/.local/share/pki/nssdb"; do
-    as_runner mkdir -p -- "$directory"
-    as_runner chmod 700 "$directory"
-    as_runner test -O "$directory" && as_runner test -r "$directory" && \
-        as_runner test -w "$directory" && as_runner test -x "$directory" || {
-            echo "LAN_BROWSER_NSS_FAILURE preflight directory_permissions" >&2
-            exit 1
-        }
-done
+# Drop privileges once for setup. Check each parent before descending, so
+# an existing symlink cannot redirect chmod or the disposable NSS databases.
+as_runner env -u BASH_ENV /bin/bash --noprofile --norc -euc '
+    for directory in "$HOME" "$HOME/.pki" "$HOME/.pki/nssdb" \
+        "$HOME/.local" "$HOME/.local/share" "$HOME/.local/share/pki" "$HOME/.local/share/pki/nssdb"; do
+        [[ ! -L "$directory" ]] || exit 1
+        if [[ ! -e "$directory" ]]; then mkdir -m 700 -- "$directory"; fi
+        [[ -d "$directory" && -O "$directory" ]] || exit 1
+        chmod 700 "$directory"
+        [[ -r "$directory" && -w "$directory" && -x "$directory" ]] || exit 1
+    done
+' 2>/dev/null || {
+    echo "LAN_BROWSER_NSS_FAILURE preflight directory_permissions" >&2
+    exit 1
+}
 
 for database in "$home/.pki/nssdb" "$home/.local/share/pki/nssdb"; do
     if [[ -f "$database/cert9.db" || -f "$database/cert8.db" ]]; then

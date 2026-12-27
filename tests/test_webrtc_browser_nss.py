@@ -148,6 +148,18 @@ else:
         self.assertNotIn(str(self.home), result.stderr)
         self.assertNotIn("synthetic test bytes", result.stderr)
 
+    def test_profile_setup_never_follows_a_redirected_subdirectory(self):
+        elsewhere = self.root / "unrelated"
+        elsewhere.mkdir()
+        elsewhere.chmod(0o750)
+        (self.home / ".pki").symlink_to(elsewhere, target_is_directory=True)
+        result = self.enroll()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("LAN_BROWSER_NSS_FAILURE preflight directory_permissions", result.stderr)
+        self.assertEqual(elsewhere.stat().st_mode & 0o777, 0o750)
+        self.assertEqual(list(elsewhere.iterdir()), [])
+        self.assertFalse(self.log.exists())
+
     def test_blocked_certutil_is_terminated_by_the_per_command_deadline(self):
         started = time.monotonic()
         result = self.enroll(NSS_TEST_HANG="-A", NSS_COMMAND_TIMEOUT_SECONDS="1")
